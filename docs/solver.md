@@ -55,15 +55,13 @@ state intact. The solver tracks the best state separately.
 | `run.py` option | Default | Meaning |
 | --- | --- | --- |
 | `--start-kind` | `random` | Start with independent random signs or cyclic shifts |
-| `--tabu-steps` | `400` | Maximum steps per Tabu walk |
-| `--tabu-tenure` | `5.0` | Initial soft Tabu penalty |
-| `--tabu-decay` | `0.7` | Multiplicative penalty decay |
-| `--tabu-noise` | `0.2` | Scale of the random score perturbation |
-| `--escape-quench-budget` | `10000000` | Evaluation limit per nested quench |
-| `--no-tabu` | Off | Disable Tabu throughout the search |
-| `--no-kick` | Off | Disable random and targeted escapes |
 | `--no-targeted-escape` | Off | Skip targeted quenches |
+| `--timings` | Off | Show aggregate phase timings |
 | `--trace-phases` | Off | Store phase events in the run statistics |
+
+Set `SearchOptions(config=SearchConfig(...))` in Python to tune Tabu, kicks,
+or the nested quench budget. `tabu_steps=0` disables Tabu, including in
+quenches. `kick=False` disables random and targeted escapes.
 
 ## Tracker state
 
@@ -144,7 +142,7 @@ See [Experiments and data](experiments.md) for the storage and audit contracts.
 
 ```bash
 python run.py --strategy gs4 --order 668 --candidate-budget 6000 --seed 42 --no-output
-python run.py --sweep gs4 40 44 52 --seeds 100 --candidate-budget 6000000 --workers 12
+python run.py --order 160 176 208 --runs 100 --candidate-budget 6000000 --workers 12
 python -m hadamard --order 208 --candidate-budget 6000000 --timings --trace-phases
 ```
 

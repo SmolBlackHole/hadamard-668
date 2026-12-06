@@ -1,11 +1,13 @@
 """Verify normalized snapshots, measured runs, and safe SQLite transactions."""
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, replace
 from hashlib import sha256
 from json import loads
 from pathlib import Path
+from threading import Barrier
 
 import numpy as np
 import pytest
@@ -17,8 +19,10 @@ from hadamard.storage import (
     audit_database,
     check_database,
     load_valid_solutions,
+    prepare_state,
     save_runs,
     write_database,
+    write_state,
 )
 from hadamard.workflow import RunRecord, RunTask, SearchOptions, Strategy, execute
 
@@ -168,6 +172,36 @@ def test_missing_database_is_left_untouched_until_a_write(tmp_path: Path) -> Non
     check_database(path)
     report = audit_database(path)
     assert report.ok and report.checked == 0
+
+
+def test_new_schema_is_visible_during_first_write_and_survives_rollback(tmp_path: Path) -> None:
+    path = tmp_path / "runs.db"
+    state = prepare_state(1, bytes([1] * 4))
+    with pytest.raises(RuntimeError, match="abort first batch"), write_database(path) as connection:
+        write_state(connection, state)
+        report = audit_database(path)
+        assert report.ok and report.checked == 0
+        raise RuntimeError("abort first batch")
+
+    assert audit_database(path).checked == 0
+    assert save_runs(path, [_record(1)]) == 1
+    assert audit_database(path).checked == 1
+
+
+def test_two_writers_can_save_to_the_same_new_database(tmp_path: Path) -> None:
+    path = tmp_path / "runs.db"
+    ready = Barrier(2, timeout=10)
+
+    def save(seed: int) -> int:
+        ready.wait()
+        return save_runs(path, [_record(seed)])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(save, (1, 2))) == [1, 1]
+
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT seed FROM runs ORDER BY seed").fetchall() == [(1,), (2,)]
+        assert connection.execute("SELECT COUNT(*) FROM states").fetchone() == (1,)
 
 
 def test_foreign_database_is_rejected_without_changes(tmp_path: Path) -> None:

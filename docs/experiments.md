@@ -97,6 +97,10 @@ alphabet and exact energy before writing. It resolves the state and inserts
 the run in one transaction. The workflow checks the residual equations and
 the full matrix before accepting a solution.
 
+A new database becomes visible after its schema is committed. A failed batch
+rolls back its states and runs. If it was the first batch, the empty database
+is ready for a retry.
+
 Seed, candidate budget, start kind and solver configuration describe
 heuristic runs. For an exact Paley/Ito run, the strategy identifies the
 construction and the search options are empty.
@@ -187,9 +191,9 @@ compare solver settings. For example, run targeted escape with and without
 `--no-targeted-escape`:
 
 ```bash
-python -m hadamard --sweep gs4 43 47 51 --seed 0 --seeds 50 \
+python -m hadamard --order 172 188 204 --seed 0 --runs 50 \
   --candidate-budget 6000000 --workers 8 --output runs/targeted.db
-python -m hadamard --sweep gs4 43 47 51 --seed 0 --seeds 50 \
+python -m hadamard --order 172 188 204 --seed 0 --runs 50 \
   --candidate-budget 6000000 --workers 8 --no-targeted-escape \
   --output runs/no-targeted.db
 ```

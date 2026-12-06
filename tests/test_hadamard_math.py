@@ -63,6 +63,18 @@ def test_independent_audit_rejects_invalid_matrices(rows: list[list[int]], messa
         independent_audit(rows)
 
 
+def test_independent_audit_preserves_high_bits_and_signed_dot_products() -> None:
+    order = 128
+    rows = [[(-1) ** (row & column).bit_count() for column in range(order)] for row in range(order)]
+    independent_audit(rows)
+
+    rows[-1][0] = -1
+    dot = sum(a * b for a, b in zip(rows[0], rows[-1]))
+    message = f"independent audit failed for rows 1 and {order}: dot product is {dot}"
+    with pytest.raises(InvalidMatrix, match=f"^{escape(message)}$"):
+        independent_audit(rows)
+
+
 def test_candidate_and_builder_reject_empty_sequences() -> None:
     empty = np.empty((4, 0), dtype=np.int8)
     with pytest.raises(InvalidMatrix, match="positive n"):

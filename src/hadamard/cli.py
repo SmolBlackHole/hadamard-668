@@ -11,10 +11,22 @@ from pathlib import Path
 from typing import assert_never
 
 from .batch import BatchResult, RunFailure, RunOutcome, effective_worker_count, run_batch
-from .models import SearchConfig, SolveRequest
+from .models import SearchConfig
 from .negacyclic_gs4.starts import StartKind
 from .storage import audit_database, check_database, save_runs
-from .workflow import RunMethod, RunRecord, RunTask, SearchOptions, Strategy, strategy_for
+from .workflow import (
+    DEFAULT_CANDIDATE_BUDGET,
+    DEFAULT_SEED,
+    RunMethod,
+    RunRecord,
+    RunTask,
+    SearchOptions,
+    Strategy,
+    plan_runs,
+    strategy_for,
+)
+
+_DEFAULT_ORDER = 668
 
 
 def _format_time(seconds: float) -> str:
@@ -93,11 +105,11 @@ def _print_result(record: RunRecord, *, timings: bool) -> None:
         f"energy={result.energy} evaluations={result.candidate_evals}{budget} "
         f"elapsed={result.elapsed_seconds:.3f}s  {record.metrics.display()}"
     )
-    if timings:
+    if timings and record.metrics.timings:
         print("Phase timings")
         for phase, seconds in record.metrics.timings.items():
             print(f"  {phase:<12} {seconds:.6f}s")
-    if record.metrics.trace_phases:
+    if record.metrics.events:
         print("Phase trace")
         for event in record.metrics.events:
             print(
@@ -146,7 +158,7 @@ def _run_tasks(tasks: Sequence[RunTask], workers: int, *, timings: bool) -> Batc
     for outcome in batch.outcomes:
         if isinstance(outcome, RunFailure):
             _print_failure(outcome)
-        elif timings or outcome.metrics.trace_phases:
+        elif (timings and outcome.metrics.timings) or outcome.metrics.events:
             _print_result(outcome, timings=timings)
     return batch
 
@@ -164,85 +176,70 @@ def _print_summary(records: Sequence[RunRecord]) -> None:
         )
 
 
-def _plan_runs(args: argparse.Namespace) -> list[RunTask]:
-    if args.sweep:
-        name, *lengths = args.sweep
-        try:
-            strategy = Strategy(name)
-        except ValueError:
-            raise ValueError(f"--sweep strategy must be one of {', '.join(Strategy)}") from None
-        if not lengths:
-            raise ValueError("--sweep requires at least one n")
-        ns = [int(value) for value in lengths]
-        runs_per_length = args.seeds
-    else:
-        strategy = Strategy(args.strategy)
-        if args.order <= 0 or args.order % 4:
-            raise ValueError("order must be a positive multiple of 4")
-        ns = [args.order // 4]
-        runs_per_length = args.runs
+def _plan_runs(args: argparse.Namespace) -> tuple[RunTask, ...]:
+    lengths: list[int] = []
+    for order in args.order or (_DEFAULT_ORDER,):
+        if order <= 0 or order % 4:
+            raise ValueError(f"order must be a positive multiple of 4, got {order}")
+        lengths.append(order // 4)
 
+    strategy = Strategy(args.strategy)
     method: RunMethod
     if strategy is Strategy.GS4:
-        config = SearchConfig(
-            tabu_steps=0 if args.no_tabu else args.tabu_steps,
-            tabu_tenure=args.tabu_tenure,
-            tabu_decay=args.tabu_decay,
-            tabu_noise=args.tabu_noise,
-            targeted_escape=not args.no_targeted_escape,
-            escape_quench_budget=args.escape_quench_budget,
-            kick=not args.no_kick,
+        method = SearchOptions(
+            config=SearchConfig(targeted_escape=args.targeted_escape),
+            start_kind=StartKind(args.start_kind),
         )
-        method = SearchOptions(config, StartKind(args.start_kind))
     elif strategy is Strategy.PALEY_NG:
         method = strategy
     else:
         assert_never(strategy)
 
-    return [
-        RunTask(
-            request=SolveRequest(n, args.seed + offset, args.candidate_budget),
-            method=method,
-            trace_phases=args.trace_phases,
-        )
-        for n in ns
-        for offset in range(runs_per_length)
-    ]
+    return plan_runs(
+        lengths,
+        method,
+        runs=args.runs,
+        first_seed=args.seed,
+        candidate_budget=args.candidate_budget,
+        trace_phases=args.trace_phases,
+    )
 
 
 def _parser(default_output: Path | None) -> argparse.ArgumentParser:
-    defaults = SearchConfig()
     parser = argparse.ArgumentParser(description=__doc__)
-    construction = parser.add_argument_group("construction")
-    construction.add_argument("--strategy", choices=list(Strategy), default=Strategy.GS4)
-    construction.add_argument("--order", type=int, default=668, help="Hadamard matrix order")
-    construction.add_argument("--start-kind", choices=list(StartKind), default=StartKind.RANDOM)
-    construction.add_argument(
-        "--sweep",
-        nargs="+",
-        metavar=("STRATEGY", "N"),
-        help="Run one strategy for one or more sequence lengths n",
-    )
     execution = parser.add_argument_group("execution")
-    execution.add_argument("--candidate-budget", type=int, default=100_000_000)
-    execution.add_argument("--seed", type=int, default=42)
-    execution.add_argument("--runs", type=int, default=1)
-    execution.add_argument("--seeds", type=int, default=10)
+    execution.add_argument("--strategy", choices=list(Strategy), default=Strategy.GS4)
+    execution.add_argument(
+        "--order",
+        action="extend",
+        nargs="+",
+        type=int,
+        metavar="ORDER",
+        help=f"One or more Hadamard matrix orders (default: {_DEFAULT_ORDER})",
+    )
+    execution.add_argument("--runs", type=int, default=1, help="Runs per matrix order")
     execution.add_argument("--workers", type=int, default=1)
     execution.add_argument("--output", type=Path, default=default_output)
     execution.add_argument("--no-output", action="store_true")
     execution.add_argument("--check", type=Path, help="Audit an existing SQLite database and exit")
-    solver = parser.add_argument_group("solver")
-    solver.add_argument("--tabu-steps", type=int, default=defaults.tabu_steps)
-    solver.add_argument("--tabu-tenure", type=float, default=defaults.tabu_tenure)
-    solver.add_argument("--tabu-decay", type=float, default=defaults.tabu_decay)
-    solver.add_argument("--tabu-noise", type=float, default=defaults.tabu_noise)
-    solver.add_argument("--escape-quench-budget", type=int, default=defaults.escape_quench_budget)
-    solver.add_argument("--no-targeted-escape", action="store_true")
-    solver.add_argument("--no-tabu", action="store_true")
-    solver.add_argument("--no-kick", action="store_true")
-    solver.add_argument("--timings", action="store_true", help="Report aggregate phase timings")
-    solver.add_argument("--trace-phases", action="store_true", help="Show each completed phase")
+    search = parser.add_argument_group("GS4 search")
+    search.add_argument("--seed", type=int, default=DEFAULT_SEED, help="First seed for each order")
+    search.add_argument("--candidate-budget", type=int, default=DEFAULT_CANDIDATE_BUDGET)
+    search.add_argument("--start-kind", choices=list(StartKind), default=StartKind.RANDOM)
+    search.add_argument(
+        "--no-targeted-escape",
+        dest="targeted_escape",
+        action="store_false",
+        default=SearchConfig().targeted_escape,
+        help="Skip the targeted escape phase",
+    )
+    diagnostics = parser.add_argument_group("diagnostics")
+    diagnostics.add_argument(
+        "--timings", action="store_true", help="Report aggregate phase timings"
+    )
+    diagnostics.add_argument(
+        "--trace-phases", action="store_true", help="Show each completed phase"
+    )
     return parser
 
 
@@ -250,9 +247,6 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
     """Run the command line with an optional default SQLite output path."""
     parser = _parser(default_output)
     args = parser.parse_args(argv)
-    if min(args.runs, args.seeds, args.workers) < 1:
-        parser.error("runs, seeds, and workers must be positive")
-
     try:
         if args.check is not None:
             return _audit(args.check)

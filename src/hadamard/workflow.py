@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal, assert_never
@@ -10,6 +11,9 @@ from .app import create_solver, solve_paley
 from .models import SearchConfig, SolveRequest, SolveResult
 from .monitoring import RunMetrics
 from .negacyclic_gs4.starts import StartKind
+
+DEFAULT_SEED = 42
+DEFAULT_CANDIDATE_BUDGET = 100_000_000
 
 
 class Strategy(StrEnum):
@@ -51,6 +55,25 @@ class RunRecord:
     result: SolveResult
     method: RunMethod
     metrics: RunMetrics
+
+
+def plan_runs(
+    lengths: Sequence[int],
+    method: RunMethod,
+    *,
+    runs: int = 1,
+    first_seed: int = DEFAULT_SEED,
+    candidate_budget: int = DEFAULT_CANDIDATE_BUDGET,
+    trace_phases: bool = False,
+) -> tuple[RunTask, ...]:
+    """Plan consecutive seeds for each sequence length in input order."""
+    if runs < 1:
+        raise ValueError("runs must be positive")
+    return tuple(
+        RunTask(SolveRequest(n, first_seed + offset, candidate_budget), method, trace_phases)
+        for n in lengths
+        for offset in range(runs)
+    )
 
 
 def execute(task: RunTask) -> RunRecord:

@@ -25,8 +25,8 @@ found by search.
 | `gs4` | Always uses heuristic search |
 | `paley-ng` | Direct Paley/Ito construction or an input error |
 
-`--order` specifies the matrix order `4n`. In contrast, `--sweep` expects the
-sequence length `n`.
+`--order` accepts one or more matrix orders `4n`. Use `--runs` to repeat each
+order with the selected strategy.
 
 ## Paley/Ito path
 

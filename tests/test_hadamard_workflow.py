@@ -6,7 +6,23 @@ import numpy as np
 
 from hadamard.models import Phase, SearchConfig, SolveRequest
 from hadamard.negacyclic_gs4.verification import verify_candidate
-from hadamard.workflow import RunTask, SearchOptions, Strategy, execute
+from hadamard.workflow import RunTask, SearchOptions, Strategy, execute, plan_runs
+
+
+def test_plan_runs_pairs_seeds_across_lengths_in_request_order() -> None:
+    method = SearchOptions()
+    tasks = plan_runs(
+        (17, 1), method, runs=2, first_seed=7, candidate_budget=123, trace_phases=True
+    )
+
+    assert [(task.request.n, task.request.seed) for task in tasks] == [
+        (17, 7),
+        (17, 8),
+        (1, 7),
+        (1, 8),
+    ]
+    assert all(task.request.candidate_budget == 123 for task in tasks)
+    assert all(task.method is method and task.trace_phases for task in tasks)
 
 
 def test_workflow_partitions_targeted_work_and_collects_trace_on_request() -> None:

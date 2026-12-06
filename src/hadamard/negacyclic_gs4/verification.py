@@ -14,21 +14,26 @@ class InvalidMatrix(ValueError):
 
 
 def independent_audit(rows: list[list[int]]) -> None:
-    """Check binary values, lengths, and orthogonality using Python integers."""
+    """Check binary rows and their exact pairwise dot products using bit masks."""
     order = len(rows)
     if order == 0:
         raise InvalidMatrix("matrix must not be empty")
-    for i, row in enumerate(rows):
-        if any(value not in (-1, 1) for value in row):
-            raise InvalidMatrix(f"row {i + 1} contains a value other than -1 or 1")
+    masks: list[int] = []
+    for i, row in enumerate(rows, start=1):
+        mask = 0
+        for value in row:
+            if value not in (-1, 1):
+                raise InvalidMatrix(f"row {i} contains a value other than -1 or 1")
+            mask = (mask << 1) | (value == -1)
         if len(row) != order:
-            raise InvalidMatrix(f"row {i + 1} has incorrect squared length")
-        for j in range(i):
-            dot = sum(a * b for a, b in zip(row, rows[j]))
+            raise InvalidMatrix(f"row {i} has incorrect squared length")
+        for j, previous in enumerate(masks, start=1):
+            dot = order - 2 * (mask ^ previous).bit_count()
             if dot != 0:
                 raise InvalidMatrix(
-                    f"independent audit failed for rows {j + 1} and {i + 1}: dot product is {dot}"
+                    f"independent audit failed for rows {j} and {i}: dot product is {dot}"
                 )
+        masks.append(mask)
 
 
 def _negaperiodic_residuals(sequences: SequenceArray) -> Iterator[int]:

@@ -1,21 +1,17 @@
 """Compare random and cyclic starts using the shared run batch."""
 
 from hadamard.batch import run_batch
-from hadamard.models import SearchConfig, SolveRequest
+from hadamard.models import SearchConfig
 from hadamard.negacyclic_gs4.starts import StartKind
-from hadamard.workflow import RunRecord, RunTask, SearchOptions
+from hadamard.workflow import RunRecord, SearchOptions, plan_runs
 
 
 def run_sweep(
     n: int, seeds: int, candidate_budget: int, start_kind: StartKind, *, workers: int = 8
 ) -> tuple[RunRecord, ...]:
     """Run one start mode for consecutive seeds beginning at 42."""
-    if seeds < 1:
-        raise ValueError("seeds must be positive")
     method = SearchOptions(SearchConfig(targeted_escape=False), start_kind)
-    tasks = [
-        RunTask(SolveRequest(n, 42 + offset, candidate_budget), method) for offset in range(seeds)
-    ]
+    tasks = plan_runs((n,), method, runs=seeds, candidate_budget=candidate_budget)
     batch = run_batch(tasks, workers=workers)
     if failures := batch.failures:
         details = "; ".join(

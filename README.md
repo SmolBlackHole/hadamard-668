@@ -37,8 +37,13 @@ a seeded heuristic search:
 python run.py --strategy gs4 --order 128 --candidate-budget 6000000 --seed 42 --no-output
 ```
 
-`--order` takes the matrix order `4n`. Use `--sweep` with sequence lengths `n`,
-`--seeds` to repeat each length, and `--workers` for parallel runs.
+`--order` takes one or more matrix orders `4n`. `--runs` repeats each order
+with the same series of seeds, and `--workers` runs them in parallel.
+
+```bash
+python run.py --order 160 176 208 --runs 10 --workers 4
+```
+
 Omit `--no-output` to store runs in the local `data/hadamard.db` database.
 
 ### Installed CLI
@@ -50,11 +55,9 @@ results from the installed module.
 python -m hadamard --order 668 --seed 42 --candidate-budget 6000 --timings
 ```
 
-Use `--trace-phases` for per-phase moves and evaluation counts. The
-search includes greedy scans, Tabu, random kicks and targeted quenches. Use
-`--no-targeted-escape` to skip quenches or `--escape-quench-budget` to cap each
-quench. Quenches use the selected search settings, so `--no-tabu` disables Tabu
-inside them as well.
+Use `--trace-phases` for per-phase moves and evaluation counts and
+`--no-targeted-escape` for comparisons with targeted quenches disabled.
+The Python API exposes Tabu, kick, and quench tuning through `SearchConfig`.
 
 ## Documentation
 

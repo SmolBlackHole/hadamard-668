@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -13,6 +14,7 @@ from functools import cache
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 import numpy as np
@@ -124,7 +126,7 @@ class StoredSolution:
     seed: int | None
 
 
-def _connect(path: Path, mode: Literal["ro", "rw"]) -> sqlite3.Connection:
+def _connect(path: Path, mode: Literal["ro", "rw", "rwc"]) -> sqlite3.Connection:
     uri = f"{path.resolve().as_uri()}?mode={mode}"
     connection = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
     connection.row_factory = sqlite3.Row
@@ -166,34 +168,37 @@ def check_database(path: Path) -> None:
         pass
 
 
+def _create_database(path: Path) -> None:
+    """Publish the committed schema without replacing a concurrent writer's file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".hadamard-db-", dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        with closing(_connect(staged, "rwc")) as connection, connection:
+            connection.execute("BEGIN")
+            for statement in _SCHEMA:
+                connection.execute(statement)
+            connection.execute(f"PRAGMA application_id={_APPLICATION_ID}")
+            connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+        try:
+            if sys.platform == "win32":
+                staged.rename(path)  # Windows rename preserves an existing destination.
+            else:
+                path.hardlink_to(staged)
+        except FileExistsError:
+            pass
+
+
 @contextmanager
 def write_database(path: Path) -> Generator[sqlite3.Connection]:
-    """Open one write transaction on the current schema, creating it for a new file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("xb"):
-            pass
-        created = True
-    except FileExistsError:
-        created = False
-
-    try:
-        with closing(_connect(path, "rw")) as connection:
-            if not created:
-                _check_schema(connection)
-            connection.execute("PRAGMA foreign_keys=ON")
-            with connection:
-                connection.execute("BEGIN IMMEDIATE")
-                if created:
-                    for statement in _SCHEMA:
-                        connection.execute(statement)
-                    connection.execute(f"PRAGMA application_id={_APPLICATION_ID}")
-                    connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-                yield connection
-    except BaseException:
-        if created:
-            path.unlink(missing_ok=True)
-        raise
+    """Open one write transaction on the current schema, creating it if needed."""
+    if not path.exists():
+        _create_database(path)
+    with closing(_connect(path, "rw")) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            _check_schema(connection)
+            yield connection
 
 
 @cache

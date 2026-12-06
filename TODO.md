@@ -99,8 +99,29 @@ preserve the exact constructions and historical experiment data.
       reference, parallel partial success, SQLite audit, in-memory benchmark
       and extreme Tabu weights using the built distribution.
 
+## 8. Reduce the CLI surface (complete)
+
+- [x] Use matrix orders and a single run count for single and multi-order jobs.
+      Keep one strategy selector for both.
+- [x] Remove Tabu and escape tuning flags with no operational CLI caller. Keep
+      their typed `SearchConfig` options and the targeted-escape A/B switch.
+- [x] Share ordered task planning between the CLI and the start benchmark.
+- [x] Update examples and verify argument errors, paired seeds, worker
+      partial failures, both launchers, and the seeded solver references.
+      Pass all 109 tests on Python 3.15. Run a two-worker batch and a separate
+      SQLite audit from the built wheel.
+
+## 9. Stabilize database creation and speed up the matrix audit (complete)
+
+- [x] Publish a new SQLite database with its schema already committed. Check
+      concurrent writers and rollback of a failed first batch.
+- [x] Replace Python scalar dot products with exact bitmask comparisons in the
+      full matrix audit. Compare against scalar results and seeded references.
+- [x] Pass 112 tests on Python 3.15. Run two concurrent CLI writers against a
+      new database, audit the result, and verify Paley order 120 from the wheel.
+
 ## Research backlog
 
-Keep the independent bitmask audit, GF(2) parity repair, neighborhood design,
-and polar scoring out of the cutover. Use commit `cb3a4a1` for direct
-comparisons with the historical solver.
+Keep GF(2) parity repair, neighborhood design, and polar scoring separate from
+maintenance work. Use commit `cb3a4a1` for direct comparisons with the
+historical solver.

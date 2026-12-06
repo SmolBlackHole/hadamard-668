@@ -43,7 +43,17 @@ def test_run_help_works() -> None:
     result = _run_cli("--help")
     assert result.returncode == 0, result.stderr
     assert "--symmetric-bs" not in result.stdout
-    assert "--candidate-budget" in result.stdout
+    for flag in ("--order", "--runs", "--candidate-budget", "--no-targeted-escape", "--timings"):
+        assert flag in result.stdout
+    for obsolete in (
+        "--sweep",
+        "--seeds",
+        "--tabu-",
+        "--no-tabu",
+        "--no-kick",
+        "--escape-quench-budget",
+    ):
+        assert obsolete not in result.stdout
     assert "SQLite" in result.stdout
 
 
@@ -74,11 +84,10 @@ def test_recursive_construct_is_outside_the_production_cli() -> None:
 def test_parallel_sweep_saves_runs_with_optional_phase_metrics(tmp_path: Path) -> None:
     db = tmp_path / "sweep.db"
     result = _run_cli(
-        "--sweep",
-        "gs4",
-        "1",
-        "17",
-        "--seeds",
+        "--order",
+        "4",
+        "68",
+        "--runs",
         "2",
         "--workers",
         "2",
@@ -113,12 +122,12 @@ def test_sweep_reports_partial_failure_and_keeps_saved_successes(
 ) -> None:
     db = tmp_path / "partial.db"
     result = _run_cli(
-        "--sweep",
+        "--strategy",
         "paley-ng",
-        "2",
-        "3",
-        "--seeds",
-        "1",
+        "--order",
+        "8",
+        "--order",
+        "12",
         "--workers",
         str(workers),
         "--start-kind",

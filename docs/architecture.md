@@ -38,15 +38,17 @@ flowchart TD
 
 The batch CLI supports `gs4` and `paley-ng`. The latter runs the deterministic
 order-208 reference described in [Constructions](constructions.md).
+The CLI and the start benchmark both use `workflow.plan_runs` to turn sequence
+lengths and a seed range into an ordered tuple of `RunTask` instances.
 
 ## Ownership
 
 | Module | Responsibility |
 | --- | --- |
 | `run.py` | Repository launcher for `hadamard.cli` with a default database path |
-| `src/hadamard/cli.py` | Argument parsing, seeds, sweeps, workers and terminal output |
+| `src/hadamard/cli.py` | Argument parsing, selection of execution settings and terminal output |
 | `src/hadamard/batch.py` | Ordered execution, worker pool and typed run failures |
-| `src/hadamard/workflow.py` | Typed run tasks, strategy selection and run records |
+| `src/hadamard/workflow.py` | Run planning, strategy dispatch and typed run records |
 | `src/hadamard/app.py` | Solver, tracker, verifier and observer composition |
 | `src/hadamard/models.py` | Search requests, configuration, results and phase events |
 | `src/hadamard/solver.py` | Search phases and candidate accounting |
@@ -64,7 +66,8 @@ The historical workflow and its experimental tools are available at commit
 The search operates on four binary sequences. A zero-energy candidate must
 pass independent verification before the workflow accepts it as a solution.
 The verifier checks the sequence equations, builds the matrix and checks row
-norms and pairwise orthogonality.
+norms and pairwise orthogonality. It encodes each row as a bit mask. For two
+rows of order `m` with `d` differing signs, their exact dot product is `m - 2d`.
 
 The workflow also records the best state reached on unsolved runs. The SQLite
 adapter stores each distinct snapshot once and records every run that reached

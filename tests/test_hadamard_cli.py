@@ -118,25 +118,23 @@ def test_installed_cli_runs_paley_and_audits_the_database(tmp_path: Path) -> Non
         "2",
         "--candidate-budget",
         "1",
+        "--timings",
+        "--trace-phases",
         "--output",
         str(db),
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.count("paley-ng order=208 solved energy=0 evaluations=0 ") == 2
     assert "seeds=" not in result.stdout
+    assert "Phase timings" not in result.stdout
+    assert "Phase trace" not in result.stdout
 
     audit = _run_cli(tmp_path, "--check", str(db))
     assert audit.returncode == 0, audit.stderr
     assert "1/1 states valid, 0 quarantined" in audit.stdout
 
 
-@pytest.mark.parametrize(
-    ("escape_args", "expected_work"),
-    [(("--no-targeted-escape",), []), (("--escape-quench-budget", "1"), [1_250])],
-)
-def test_installed_cli_controls_targeted_escape(
-    tmp_path: Path, escape_args: tuple[str, ...], expected_work: list[int]
-) -> None:
+def test_installed_cli_disables_targeted_escape(tmp_path: Path) -> None:
     result = _run_cli(
         tmp_path,
         "--order",
@@ -146,22 +144,21 @@ def test_installed_cli_controls_targeted_escape(
         "--candidate-budget",
         "1000000",
         "--trace-phases",
-        *escape_args,
+        "--no-targeted-escape",
     )
 
     assert result.returncode == 0, result.stderr
     assert "energy=5504" in result.stdout.splitlines()[0]
-    targeted_work = [
-        int(line.split("evaluations=", 1)[1].split()[0])
-        for line in result.stdout.splitlines()
-        if line.strip().startswith("targeted ")
-    ]
-    assert targeted_work == expected_work
+    assert not any(line.strip().startswith("targeted ") for line in result.stdout.splitlines())
 
 
 @pytest.mark.parametrize(
     ("flag", "value", "message"),
-    [("--order", "6", "order"), ("--escape-quench-budget", "0", "quench budget")],
+    [
+        ("--order", "6", "positive multiple of 4"),
+        ("--runs", "0", "runs must be positive"),
+        ("--tabu-steps", "10", "unrecognized arguments"),
+    ],
 )
 def test_installed_cli_reports_invalid_input(
     tmp_path: Path, flag: str, value: str, message: str
