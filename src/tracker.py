@@ -236,7 +236,7 @@ class Tracker:
         return 64 * self._n * q
 
     @classmethod
-    def _compute_residual(cls, seqs: npt.NDArray[np.int8]) -> npt.NDArray[np.int32]:
+    def _compute_residual(cls, seqs: npt.NDArray[np.int8]) -> npt.NDArray[np.int64]:
         """Compute all combined negaperiodic autocorrelation residuals."""
         n = seqs.shape[1]
         j: npt.NDArray[np.intp] = np.arange(n, dtype=np.intp)[:, None]
@@ -244,7 +244,10 @@ class Tracker:
         shifted = (j + t) % n
         sign = np.where(j + t < n, 1, -1).astype(np.int32)
         values = seqs.astype(np.int32)
-        return np.sum(values[:, :, None] * values[:, shifted] * sign, axis=(0, 1))
+        residual = np.sum(
+            values[:, :, None] * values[:, shifted] * sign, axis=(0, 1), dtype=np.int64
+        )
+        return np.asarray(residual, dtype=np.int64)
 
 
 def _build_delta_cache(seqs: npt.NDArray[np.int8]) -> npt.NDArray[np.int8]:
@@ -276,7 +279,7 @@ def _update_geometry(
     distance = np.abs(columns - centers)
     lag = np.minimum(distance, n - distance)
     valid = (lag > 0) & (distance != n - distance)
-    width = int(np.sum(valid[0]))
+    width = np.count_nonzero(valid[0])
     order = np.argsort(~valid, axis=1, kind="stable")[:, :width]
     selected_columns = np.take_along_axis(columns, order, axis=1).astype(np.intp)
     selected_lags = np.take_along_axis(lag, order, axis=1).astype(np.intp) - 1

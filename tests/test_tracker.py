@@ -144,7 +144,10 @@ def test_even_half_length_fold_matches_naf_residual(n: int) -> None:
     q = seqs[:, :h] + 1j * seqs[:, h:]
     y = q * omega ** np.arange(h)
     offsets = (np.arange(h)[:, None] + np.arange(h)[None, :]) % h
-    correlation = np.sum(y[:, :, None] * np.conj(y[:, offsets]), axis=(0, 1))
+    correlation = np.asarray(
+        np.sum(y[:, :, None] * np.conj(y[:, offsets]), axis=(0, 1), dtype=np.complex128),
+        dtype=np.complex128,
+    )
     expected = np.asarray(
         [omega ** (-t) * (residual[t] + 1j * residual[h - t]) for t in range(1, h)]
     )

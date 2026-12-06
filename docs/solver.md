@@ -59,7 +59,7 @@ best state.
 `SolverConfig` has these defaults:
 
 | Option | Default | Meaning |
-| --- | ---: | --- |
+| --- | --: | --- |
 | `kick` | `True` | Allow escape phases |
 | `tabu` | `True` | Enable the tabu walk |
 | `tabu_steps` | `400` | Maximum steps per walk |
@@ -179,7 +179,7 @@ comparable within the same solver revision, but are not CPU cycles or
 interchangeable with candidate counts from other implementations.
 
 | Work | Cost |
-| --- | ---: |
+| --- | --: |
 | Computed greedy single-flip score | 1 |
 | One tabu step | `4n` |
 | One random kick | 1 |

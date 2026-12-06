@@ -25,12 +25,12 @@ import numpy as np
 import numpy.typing as npt
 
 Int8 = npt.NDArray[np.int8]
-Int32 = npt.NDArray[np.int32]
+Int64 = npt.NDArray[np.int64]
 
 # --- 1. NAF computation (negaperiodic autocorrelation) ------------------------
 
 
-def naf_of(seqs: Int8) -> Int32:
+def naf_of(seqs: Int8) -> Int64:
     """Compute the summed negaperiodic autocorrelation vector.
 
     Args:
@@ -45,7 +45,8 @@ def naf_of(seqs: Int8) -> Int32:
     shifted = (j + t) % n
     sign = np.where(j + t < n, 1, -1).astype(np.int32)
     values = seqs.astype(np.int32)
-    return np.sum(values[:, :, None] * values[:, shifted] * sign, axis=(0, 1))
+    residual = np.sum(values[:, :, None] * values[:, shifted] * sign, axis=(0, 1), dtype=np.int64)
+    return np.asarray(residual, dtype=np.int64)
 
 
 def gs4_energy(seqs: Int8) -> int:

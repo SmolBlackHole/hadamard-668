@@ -11,7 +11,7 @@ license = "MPL-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "SmolBlackHole" }]
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24,<3", "numba>=0.66,<0.67"]
+dependencies = ["numpy>=1.24,<3", "numba>=0.68.1,<0.69"]
 
 [project.urls]
 Repository = "https://github.com/SmolBlackHole/hadamard-668"
@@ -25,7 +25,7 @@ py-modules = ["run"]
 dev = [
     "latex2mathml>=3.81,<4",
     "markdown-it-py>=4.2,<5",
-    "mdit-py-plugins>=0.6,<0.7",
+    "mdit-py-plugins>=0.7,<0.8",
     "pymarkdownlnt>=0.9.39,<0.10",
     "hypothesis>=6.100",
     "pyright>=1.1.390",
@@ -33,7 +33,6 @@ dev = [
     "pytest-cov>=7.0",
     "pytest-gremlins>=1.9,<2",
     "ruff>=0.11",
-    "sympy>=1.14",
 ]
 
 [tool.pytest-gremlins]

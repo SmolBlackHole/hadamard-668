@@ -416,7 +416,7 @@ def main() -> None:
         return
 
     if args.turyn is not None:
-        m = args.turyn
+        m = int(args.turyn)
         rng = np.random.default_rng(42)
         a = rng.choice([-1, 1], size=m).astype(np.int8)
         b = rng.choice([-1, 1], size=m).astype(np.int8)
@@ -432,7 +432,7 @@ def main() -> None:
         return
 
     if args.alt is not None:
-        m = args.alt
+        m = int(args.alt)
         rng = np.random.default_rng(42)
         a = rng.choice([-1, 1], size=m).astype(np.int8)
         b = rng.choice([-1, 1], size=m).astype(np.int8)

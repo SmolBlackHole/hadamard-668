@@ -16,12 +16,13 @@ Parent: [Documentation index](README.md)
 
 Run commands from the repository root. The project requires Python 3.11 or newer;
 NumPy and Numba provide the numerical runtime. The [README](../README.md#quick-start)
-shows a standard virtual environment and pip installation.
+shows a standard virtual environment and pip installation. For local development,
+uv selects Python 3.15 from `.python-version`.
 
 For the dependency versions recorded in `uv.lock`, use uv:
 
 ```bash
-uv sync --locked --extra dev --python 3.13
+uv sync --locked --extra dev
 uv run --locked --extra dev python scripts/quality.py check
 ```
 
@@ -86,7 +87,7 @@ repository checkout; research scripts and documentation are maintained there.
 
 The [quality workflow](../.github/workflows/quality.yml) runs the locked dependency
 installation, standard checks, distribution build and an exact order-208 construction
-on Windows and Linux with Python 3.11 and 3.13. Local checks do not establish that
+on Windows and Linux with Python 3.11 and 3.15. Local checks do not establish that
 the remote jobs have passed; inspect their actual results on GitHub.
 
 ## Research utilities
