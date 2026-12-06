@@ -17,7 +17,9 @@ Parent: [Documentation index](README.md)
 flowchart TD
     Launcher["run.py"] --> CLI["hadamard.cli"]
     Installed["python -m hadamard"] --> CLI
-    CLI -->|RunTask| Pipeline["hadamard.workflow.execute"]
+    CLI --> Batch["hadamard.batch.run_batch"]
+    Bench["Start benchmark"] --> Batch
+    Batch -->|RunTask| Pipeline["hadamard.workflow.execute"]
     CLI --> Audit["SQLite audit"]
     Pipeline --> Strategy{"Strategy"}
     Strategy -->|gs4| App["app.create_solver"]
@@ -28,7 +30,9 @@ flowchart TD
     Candidate -->|no| Result["RunRecord"]
     Exact --> Verify
     Verify --> Result
-    Result --> Store["Optional SQLite write preparation"]
+    Result -->|RunRecord| Batch
+    Batch -->|ordered outcomes| CLI
+    CLI -->|completed runs| Store["Optional SQLite write preparation"]
     Store --> Transaction["Resolve state and append run in one transaction"]
 ```
 
@@ -41,6 +45,7 @@ order-208 reference described in [Constructions](constructions.md).
 | --- | --- |
 | `run.py` | Repository launcher for `hadamard.cli` with a default database path |
 | `src/hadamard/cli.py` | Argument parsing, seeds, sweeps, workers and terminal output |
+| `src/hadamard/batch.py` | Ordered execution, worker pool and typed run failures |
 | `src/hadamard/workflow.py` | Typed run tasks, strategy selection and run records |
 | `src/hadamard/app.py` | Solver, tracker, verifier and observer composition |
 | `src/hadamard/models.py` | Search requests, configuration, results and phase events |
@@ -77,6 +82,11 @@ generator, tracker factory, independent verifier and optional observers.
 adds the selected method and the run's metrics for the CLI and SQLite writer.
 One `RunMetrics` collector aggregates phase work and timings, with an optional
 per-phase trace.
+
+The batch runner takes a sequence of tasks and a task executor. The CLI and
+start benchmark supply tasks to the same runner. The runner reports each
+finished task and returns outcomes in input order. The SQLite writer returns
+the number of committed runs to the CLI.
 
 The solver controls candidate order and budget. The negacyclic GS4 tracker owns
 the working sequence array and caches. Its Tabu kernel consumes an isolated

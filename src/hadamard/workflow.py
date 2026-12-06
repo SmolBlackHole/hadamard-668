@@ -4,15 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from time import perf_counter
 from typing import Literal, assert_never
 
-from .app import create_solver
+from .app import create_solver, solve_paley
 from .models import SearchConfig, SolveRequest, SolveResult
 from .monitoring import RunMetrics
-from .negacyclic_gs4.construction import paley_ng_sequences
 from .negacyclic_gs4.starts import StartKind
-from .negacyclic_gs4.verification import verify_candidate
 
 
 class Strategy(StrEnum):
@@ -30,7 +27,7 @@ class SearchOptions:
     start_kind: StartKind = StartKind.RANDOM
 
 
-RunMethod = SearchOptions | Literal[Strategy.PALEY_NG]
+type RunMethod = SearchOptions | Literal[Strategy.PALEY_NG]
 
 
 def strategy_for(method: RunMethod) -> Strategy:
@@ -64,12 +61,7 @@ def execute(task: RunTask) -> RunRecord:
             solver = create_solver(config, start_kind=start_kind, observers=(metrics.record,))
             result = solver.solve(task.request)
         case Strategy.PALEY_NG:
-            started = perf_counter()
-            sequences = paley_ng_sequences(task.request.n)
-            verify_candidate(sequences)
-            result = SolveResult.from_sequences(
-                task.request, sequences, 0, 0, perf_counter() - started, True
-            )
+            result = solve_paley(task.request)
         case _ as method:
             assert_never(method)
     return RunRecord(result, task.method, metrics)

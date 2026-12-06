@@ -61,6 +61,21 @@ def test_tabu_adopts_a_consistent_improvement_and_discards_later_walk() -> None:
     assert tracker.energy == 0
 
 
+@pytest.mark.parametrize("tenure", [5.0, 1e308])
+def test_extreme_finite_tabu_weights_preserve_delta_and_energy_caches(tenure: float) -> None:
+    rng = np.random.default_rng(2)
+    initial = rng.choice(np.asarray((-1, 1), dtype=np.int8), size=(4, 17))
+    tracker = NegacyclicTracker(initial)
+
+    assert 0 < tracker.tabu(80, rng, tenure=tenure, decay=0.7, noise=1e308) <= 80
+
+    rebuilt = NegacyclicTracker(tracker.sequences)
+    assert tracker.energy == _matrix_energy(tracker.sequences) == rebuilt.energy
+    np.testing.assert_array_equal(
+        tracker.flip_batch(0, initial.size), rebuilt.flip_batch(0, initial.size)
+    )
+
+
 def test_tracker_rejects_empty_or_nonbinary_state() -> None:
     with pytest.raises(ValueError, match="shape"):
         NegacyclicTracker(np.empty((4, 0), dtype=np.int8))

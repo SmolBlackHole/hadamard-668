@@ -17,6 +17,7 @@ from hadamard.models import (
     SolveRequest,
     SolveResult,
 )
+from hadamard.monitoring import RunMetrics
 from hadamard.solver import Solver
 
 
@@ -130,6 +131,7 @@ def test_greedy_continues_after_improvement_and_keeps_best_state_before_kick() -
         Phase.RANDOM_KICK,
     ]
     assert events[-1].energy_after == 12
+    assert events[-1].best_energy == 5
 
 
 @pytest.mark.parametrize(
@@ -140,6 +142,7 @@ def test_targeted_quenches_share_budget_and_report_one_phase(
     budget: int, quench_cap: int, expected_work: int, expected_energy: int, expected_starts: int
 ) -> None:
     events: list[PhaseEvent] = []
+    metrics = RunMetrics()
     verified: list[SequenceArray] = []
     trackers: list[ScriptedTracker] = []
     generated: list[SequenceArray] = []
@@ -163,7 +166,7 @@ def test_targeted_quenches_share_budget_and_report_one_phase(
         initial_state=all_positive,
         verify=verified.append,
         config=SearchConfig(tabu_steps=0, escape_quench_budget=quench_cap),
-        observers=(events.append,),
+        observers=(events.append, metrics.record),
         targeted_starts=propose,
     )
 
@@ -177,6 +180,8 @@ def test_targeted_quenches_share_budget_and_report_one_phase(
     np.testing.assert_array_equal(result.sequences, generated[-1])
     (targeted,) = [event for event in events if event.phase is Phase.TARGETED]
     assert targeted.evaluations == expected_work - 9
+    assert targeted.energy_before == targeted.energy_after == 9_000
+    assert targeted.best_energy == expected_energy
     assert [event.phase for event in events[:-1]] == [
         Phase.INITIALIZE,
         Phase.GREEDY,
@@ -184,11 +189,15 @@ def test_targeted_quenches_share_budget_and_report_one_phase(
         Phase.GREEDY,
     ]
     assert len(verified) == int(expected_energy == 0)
+    assert metrics.solve_phase is (Phase.TARGETED if expected_energy == 0 else None)
 
 
-@pytest.mark.parametrize(("budget", "expected_work", "expected_steps"), [(7, 4, []), (12, 8, [2])])
+@pytest.mark.parametrize(
+    ("n", "budget", "expected_work", "expected_steps"),
+    [(1, 7, 4, []), (1, 12, 8, [2]), (17, 135, 68, []), (17, 136, 136, [1])],
+)
 def test_tabu_preparation_and_work_require_a_full_step(
-    budget: int, expected_work: int, expected_steps: list[int]
+    n: int, budget: int, expected_work: int, expected_steps: list[int]
 ) -> None:
     prepared: list[bool] = []
     requests: list[int] = []
@@ -208,9 +217,33 @@ def test_tabu_preparation_and_work_require_a_full_step(
         prepare_tabu=lambda: prepared.append(True),
     )
 
-    result = solver.solve(SolveRequest(n=1, seed=4, candidate_budget=budget))
+    result = solver.solve(SolveRequest(n=n, seed=4, candidate_budget=budget))
 
     assert requests == expected_steps
     assert bool(prepared) == bool(expected_steps)
     assert result.verified == bool(expected_steps)
     assert result.candidate_evals == expected_work
+
+
+def test_stalled_tabu_stops_when_budget_cannot_fund_another_scan_and_step() -> None:
+    requests: list[int] = []
+    events: list[PhaseEvent] = []
+
+    def walk(_tracker: ScriptedTracker, steps: int, _rng: np.random.Generator) -> int:
+        requests.append(steps)
+        return steps
+
+    solver = Solver(
+        tracker_factory=lambda initial: ScriptedTracker(initial, ()),
+        initial_state=all_positive,
+        verify=lambda sequences: None,
+        config=SearchConfig(tabu_steps=1, kick=False),
+        observers=(events.append,),
+        tabu_walk=walk,
+    )
+
+    result = solver.solve(SolveRequest(n=17, seed=4, candidate_budget=268))
+
+    assert requests == [1]
+    assert result.candidate_evals == 136
+    assert [event.phase for event in events] == [Phase.INITIALIZE, Phase.GREEDY, Phase.TABU]

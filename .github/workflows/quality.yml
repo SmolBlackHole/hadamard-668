@@ -13,14 +13,13 @@ permissions:
 
 jobs:
     quality:
-        name: Python ${{ matrix.python }} on ${{ matrix.os }}
+        name: Quality on ${{ matrix.os }}
         runs-on: ${{ matrix.os }}
         timeout-minutes: 20
         strategy:
             fail-fast: false
             matrix:
                 os: [ubuntu-latest, windows-latest]
-                python: ["3.11", "3.15"]
 
         steps:
             - name: Check out repository
@@ -29,13 +28,13 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@v7.1.0
               with:
-                  python-version: ${{ matrix.python }}
+                  python-version-file: .python-version
+                  check-latest: true
 
             - name: Set up uv
               uses: astral-sh/setup-uv@v10.4.2
               with:
                   version: "0.13.13"
-                  python-version: ${{ matrix.python }}
                   enable-cache: true
 
             - name: Install locked dependencies

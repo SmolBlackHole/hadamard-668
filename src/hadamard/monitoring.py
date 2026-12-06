@@ -56,7 +56,7 @@ class RunMetrics:
                 self.escape_candidate_evals += event.proposals
                 self.quench_candidate_evals += event.evaluations - event.proposals
 
-        if self.solve_phase is None and event.energy_after == 0:
+        if self.solve_phase is None and event.best_energy == 0:
             self.solve_phase = event.phase
 
     @property
@@ -91,10 +91,10 @@ class RunMetrics:
         )
 
     def to_dict(self) -> dict[str, object]:
-        """Serialize the rewrite's measured statistics in schema version 3."""
+        """Serialize measured statistics with working and best energies in the trace."""
         seconds = self._timings
         return {
-            "stats_schema_version": 3,
+            "stats_schema_version": 4,
             "greedy_moves": self.greedy_moves,
             "tabu_moves": self.tabu_moves,
             "random_kicks": self.random_kicks,
@@ -119,7 +119,7 @@ class RunMetrics:
 
     def display(self) -> str:
         """Summarize measured work and the solving phase for terminal output."""
-        summary = f"moves={self.total_accepted_moves}  evals={self.total_candidate_evals}"
+        summary = f"moves={self.total_accepted_moves}"
         if self.solve_phase is not None:
             summary += f"  solve={self.solve_phase}"
         return summary

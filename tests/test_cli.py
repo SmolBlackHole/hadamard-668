@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Self
@@ -18,7 +19,7 @@ from typing import Self
 import numpy as np
 import pytest
 
-from hadamard import cli
+from hadamard import batch, cli
 from hadamard.models import SolveRequest, SolveResult
 from hadamard.monitoring import RunMetrics
 from hadamard.negacyclic_gs4.starts import StartKind
@@ -55,7 +56,7 @@ def test_format_time() -> None:
 def test_execute_single_smoke() -> None:
     run = execute(RunTask(SolveRequest(5, 42, 200_000), SearchOptions()))
     assert run.result.solved
-    assert run.metrics.to_dict()["stats_schema_version"] == 3
+    assert run.metrics.to_dict()["stats_schema_version"] == 4
 
 
 def test_execute_single_paley_ng_smoke() -> None:
@@ -99,7 +100,7 @@ def test_parallel_sweep_saves_runs_with_optional_phase_metrics(tmp_path: Path) -
     assert rows[2][2] == 6_948
     for _, _, evaluations, stats_json in rows:
         stats = json.loads(stats_json)
-        assert stats["stats_schema_version"] == 3
+        assert stats["stats_schema_version"] == 4
         assert sum(event["evaluations"] for event in stats["phase_events"]) == evaluations
     audit = _run_cli("--check", str(db))
     assert audit.returncode == 0, audit.stderr
@@ -127,7 +128,7 @@ def test_sweep_reports_partial_failure_and_keeps_saved_successes(
     )
 
     assert result.returncode == 1, result.stderr
-    assert "n=3 seed=42 FAILED:" in result.stdout
+    assert "n=3 FAILED:" in result.stdout
     assert "1/2 runs failed." in result.stdout
     assert "start=" not in result.stdout
     with closing(sqlite3.connect(db)) as connection:
@@ -159,7 +160,7 @@ def test_legacy_or_foreign_output_is_rejected_before_solving(tmp_path: Path) -> 
 def test_windows_worker_limit_uses_the_effective_worker_count(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(batch, "sys", SimpleNamespace(platform="win32"))
     flags = ["--strategy", "paley-ng", "--order", "8", "--workers", "62", "--no-output"]
 
     assert cli.main(flags) == 0
@@ -216,19 +217,47 @@ def test_parallel_progress_is_compact_and_preserves_result_order(
         return reversed(list(futures))
 
     times = iter((0.0, 0.6, 1.2, 1.8))
-    monkeypatch.setattr(cli, "ProcessPoolExecutor", ImmediatePool)
-    monkeypatch.setattr(cli, "as_completed", reverse_futures)
-    monkeypatch.setattr(cli, "execute", fake_execute)
+    monkeypatch.setattr(batch, "ProcessPoolExecutor", ImmediatePool)
+    monkeypatch.setattr(batch, "as_completed", reverse_futures)
+    monkeypatch.setattr(cli, "run_batch", partial(batch.run_batch, execute_task=fake_execute))
     monkeypatch.setattr(cli.time, "perf_counter", lambda: next(times))
     tasks = [RunTask(SolveRequest(5, seed, 100), SearchOptions()) for seed in (1, 2, 3)]
 
-    results = cli._execute_all(tasks, workers=2)
+    results = cli._run_tasks(tasks, workers=2, timings=False)
     output = capsys.readouterr().out
 
     assert [record.result.request.seed for record in results.records] == [1, 3]
-    assert results.failed == 1
+    (failure,) = results.failures
+    assert failure.task is tasks[1]
+    assert failure.message == "boom"
     assert "[3/3] solved=1 failed=1 best_e=0" in output
     assert "seed=2 FAILED: boom" in output
+
+
+def test_serial_batch_notifies_observer_before_starting_the_next_task() -> None:
+    tasks = [RunTask(SolveRequest(n, 42, 1), Strategy.PALEY_NG) for n in (2, 3, 4)]
+    log: list[tuple[str, int]] = []
+
+    def run_task(task: RunTask) -> RunRecord:
+        log.append(("start", task.request.n))
+        return execute(task)
+
+    def observe(completed: int, outcome: batch.RunOutcome) -> None:
+        kind = "failure" if isinstance(outcome, batch.RunFailure) else "record"
+        log.append((kind, completed))
+
+    result = batch.run_batch(tasks, execute_task=run_task, on_complete=observe)
+
+    assert log == [
+        ("start", 2),
+        ("record", 1),
+        ("start", 3),
+        ("failure", 2),
+        ("start", 4),
+        ("record", 3),
+    ]
+    assert [record.result.request.n for record in result.records] == [2, 4]
+    assert [failure.task.request.n for failure in result.failures] == [3]
 
 
 def test_worker_ignores_sigint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,14 +267,14 @@ def test_worker_ignores_sigint(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append((sig, handler))
         return signal.SIG_DFL
 
-    monkeypatch.setattr(cli.signal, "signal", record_signal)
+    monkeypatch.setattr(batch.signal, "signal", record_signal)
 
-    cli._ignore_sigint()
+    batch._ignore_sigint()
 
     assert calls == [(signal.SIGINT, signal.SIG_IGN)]
 
 
-def test_run_plan_and_save_progress(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_run_plan_and_saved_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "runs.db"
     result = cli.main(
         [
@@ -267,4 +296,23 @@ def test_run_plan_and_save_progress(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert "Search: strategy=gs4 n=1 order=4 runs=1 seeds=7" in output
     assert "budget=100 candidate evaluations/run workers=1" in output
     assert f"Saving 1 run to {path}" in output
-    assert "DB write [1/1]" in output
+    assert f"Saved 1 run to {path}." in output
+
+
+def test_terminal_failure_after_commit_is_not_reported_as_database_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "runs.db"
+
+    def print_without_save_confirmation(*values: object, **_kwargs: object) -> None:
+        if values and str(values[0]).startswith("Saved"):
+            raise OSError("output unavailable")
+
+    monkeypatch.setattr(cli, "print", print_without_save_confirmation, raising=False)
+
+    with pytest.raises(OSError, match="output unavailable"):
+        cli.main(["--strategy", "paley-ng", "--order", "8", "--output", str(db)])
+
+    assert "Database error" not in capsys.readouterr().err
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM runs").fetchone() == (1,)

@@ -122,8 +122,8 @@ def test_installed_cli_runs_paley_and_audits_the_database(tmp_path: Path) -> Non
         str(db),
     )
     assert result.returncode == 0, result.stderr
-    assert "paley-ng order=208 seed=42 solved energy=0 evaluations=0/1" in result.stdout
-    assert "paley-ng order=208 seed=43 solved energy=0 evaluations=0/1" in result.stdout
+    assert result.stdout.count("paley-ng order=208 solved energy=0 evaluations=0 ") == 2
+    assert "seeds=" not in result.stdout
 
     audit = _run_cli(tmp_path, "--check", str(db))
     assert audit.returncode == 0, audit.stderr

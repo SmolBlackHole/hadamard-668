@@ -14,10 +14,10 @@ Parent: [Documentation index](README.md)
 
 ## Environment
 
-Run commands from the repository root. The project requires Python 3.11 or newer;
+Run commands from the repository root. The project supports Python 3.15.
 NumPy and Numba provide the numerical runtime. The [README](../README.md#quick-start)
-shows a standard virtual environment and pip installation. For local development,
-uv selects Python 3.15 from `.python-version`.
+shows a standard virtual environment and pip installation. Both uv and CI
+read the interpreter version from `.python-version`.
 
 For the dependency versions recorded in `uv.lock`, use uv:
 
@@ -26,10 +26,8 @@ uv sync --locked --extra dev
 uv run --locked --extra dev python scripts/quality.py check
 ```
 
-Use a separate environment if you already have an active environment with another
-Python version. To update dependencies deliberately, run `uv lock`, review the
-lockfile diff and rerun the quality checks. Do not discard the lockfile to resolve
-an installation failure.
+To update dependencies deliberately, run `uv lock`, review the lockfile diff
+and rerun the quality checks.
 
 VS Code recommendations are optional. The workspace points at `.venv`, allowing
 the Python extension to resolve the platform-specific interpreter path.
@@ -64,7 +62,7 @@ Useful focused commands:
 
 ```bash
 python scripts/quality.py docs
-python -m pytest tests/test_verify.py tests/test_pipeline.py -q
+python -m pytest tests/test_hadamard_math.py tests/test_hadamard_workflow.py -q
 python scripts/quality.py coverage
 python scripts/quality.py mutate
 ```
@@ -79,16 +77,15 @@ review its diff before committing.
 uv build
 ```
 
-This produces a source archive and wheel under ignored `dist/`. Packaging explicitly
-includes the existing `src` package and `run` module. The command examples use a
-repository checkout; research scripts and documentation are maintained there.
+This produces a source archive and wheel under ignored `dist/`. The wheel
+includes the `hadamard` package and the `run` launcher. The command examples
+for research scripts use a repository checkout.
 
 ## Continuous integration
 
 The [quality workflow](../.github/workflows/quality.yml) runs the locked dependency
 installation, standard checks, distribution build and an exact order-208 construction
-on Windows and Linux with Python 3.11 and 3.15. Local checks do not establish that
-the remote jobs have passed; inspect their actual results on GitHub.
+on Windows and Linux with Python 3.15.
 
 ## Research utilities
 
@@ -98,7 +95,8 @@ the remote jobs have passed; inspect their actual results on GitHub.
 | `python -m scripts.migrate_database --help` | Import an older SQLite archive into a fresh database |
 | `python -m scripts.bench_starts` | Run the predefined random-versus-cyclic benchmark |
 
-The start benchmark runs a fixed, potentially expensive sweep. Inspect
+The start benchmark runs a fixed, potentially expensive sweep through the
+same batch runner as the CLI. Inspect
 [`scripts/bench_starts.py`](../scripts/bench_starts.py) before running it.
 Use [paired sweeps](experiments.md#ablations) to compare solver settings. The old
 ablation, Q=1 and interleaving experiments remain available at commit `cb3a4a1`.

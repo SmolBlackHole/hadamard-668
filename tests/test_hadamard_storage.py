@@ -16,7 +16,6 @@ from hadamard.storage import (
     DatabaseFormatError,
     audit_database,
     check_database,
-    load_run_summaries,
     load_valid_solutions,
     save_runs,
     write_database,
@@ -38,8 +37,8 @@ def _record(seed: int, sign: int = 1) -> RunRecord:
 def test_repeated_runs_share_raw_snapshot_and_retain_separate_measurements(tmp_path: Path) -> None:
     path = tmp_path / "runs.db"
     first, second = _record(1), _record(2)
-    save_runs(path, [first], include_metrics=True)
-    save_runs(path, [second, _record(3, -1)])
+    assert save_runs(path, [first], include_metrics=True) == 1
+    assert save_runs(path, [second, _record(3, -1)]) == 2
 
     with closing(sqlite3.connect(path)) as connection:
         states = connection.execute(
@@ -61,12 +60,6 @@ def test_repeated_runs_share_raw_snapshot_and_retain_separate_measurements(tmp_p
     assert loads(runs[0][7]) == first.metrics.to_dict()
     assert runs[1][7] is None
 
-    results = load_run_summaries(path, 1)
-    assert [(item.seed, item.solved, item.energy, item.elapsed_s) for item in results] == [
-        (1, True, 0, 1.23456),
-        (2, True, 0, 1.23456),
-        (3, True, 0, 1.23456),
-    ]
     assert [(item.id, item.strategy, item.seed) for item in load_valid_solutions(path)] == [
         (1, "gs4", 1),
         (2, "gs4", 3),
@@ -164,7 +157,7 @@ def test_foreign_keys_are_enforced_and_audited(tmp_path: Path) -> None:
 
 def test_missing_database_is_left_untouched_until_a_write(tmp_path: Path) -> None:
     path = tmp_path / "missing.db"
-    save_runs(path, [])
+    assert save_runs(path, []) == 0
     for read in (check_database, audit_database):
         with pytest.raises(FileNotFoundError, match="database does not exist"):
             read(path)
@@ -191,25 +184,25 @@ def test_foreign_database_is_rejected_without_changes(tmp_path: Path) -> None:
     assert path.read_bytes() == original
 
 
-@pytest.mark.parametrize(("fail_after", "stored"), [(1, 0), (2, 2)])
-def test_callback_failure_respects_transaction_boundary(
-    tmp_path: Path, fail_after: int, stored: int
-) -> None:
+def test_failed_batch_rolls_back_new_snapshots_and_runs(tmp_path: Path) -> None:
     path = tmp_path / "runs.db"
-    with write_database(path):
-        pass
-    failure = RuntimeError("progress callback failed")
+    assert save_runs(path, [_record(1)]) == 1
+    with write_database(path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER reject_third_seed BEFORE INSERT ON runs
+            WHEN NEW.seed = 3
+            BEGIN
+                SELECT RAISE(ABORT, 'rejected run');
+            END
+            """
+        )
 
-    def progress(saved: int, total: int) -> None:
-        assert total == 2
-        if saved == fail_after:
-            with closing(sqlite3.connect(path)) as connection:
-                assert connection.execute("SELECT COUNT(*) FROM runs").fetchone() == (stored,)
-            raise failure
+    with pytest.raises(sqlite3.IntegrityError, match="rejected run"):
+        save_runs(path, [_record(2, -1), _record(3)])
 
-    with pytest.raises(RuntimeError, match="progress callback failed") as raised:
-        save_runs(path, [_record(1), _record(2)], progress)
-    assert raised.value is failure
     with closing(sqlite3.connect(path)) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM runs").fetchone() == (stored,)
-        assert connection.execute("SELECT COUNT(*) FROM states").fetchone() == (int(stored > 0),)
+        assert connection.execute("SELECT seed FROM runs").fetchall() == [(1,)]
+        assert connection.execute("SELECT sequence_bytes FROM states").fetchall() == [
+            (bytes([1] * 4),)
+        ]

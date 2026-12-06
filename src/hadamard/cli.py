@@ -3,29 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import signal
 import sqlite3
 import sys
 import time
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 from typing import assert_never
 
+from .batch import BatchResult, RunFailure, RunOutcome, effective_worker_count, run_batch
 from .models import SearchConfig, SolveRequest
 from .negacyclic_gs4.starts import StartKind
-from .storage import DatabaseFormatError, audit_database, check_database, save_runs
-from .workflow import RunMethod, RunRecord, RunTask, SearchOptions, Strategy, execute, strategy_for
-
-_WINDOWS_MAX_WORKERS = 61
-
-
-@dataclass(slots=True)
-class _BatchResult:
-    """Keep ordered completed runs and the number of failed attempts."""
-
-    records: list[RunRecord]
-    failed: int
+from .storage import audit_database, check_database, save_runs
+from .workflow import RunMethod, RunRecord, RunTask, SearchOptions, Strategy, strategy_for
 
 
 def _format_time(seconds: float) -> str:
@@ -39,9 +28,7 @@ def _format_time(seconds: float) -> str:
 class _Progress:
     """Report completed work at most twice a second and once at the end."""
 
-    def __init__(self, *, prefix: str = "", unit: str = "rows") -> None:
-        self.prefix = prefix
-        self.unit = unit
+    def __init__(self) -> None:
         self.started = self.last_update = time.perf_counter()
 
     def __call__(self, completed: int, total: int, details: str = "") -> None:
@@ -51,39 +38,46 @@ class _Progress:
             return
         rate = completed / max(now - self.started, 1e-9)
         eta = (total - completed) / rate if rate else 0
-        status = f"{self.prefix}[{completed}/{total}]"
+        status = f"[{completed}/{total}]"
         if details:
             status += f" {details}"
-        status += f" {rate:.1f} {self.unit}/s ETA {_format_time(eta)}"
+        status += f" {rate:.1f} runs/s ETA {_format_time(eta)}"
         print(f"\r{status:<79}", end="\n" if final else "", flush=True)
         self.last_update = now
 
 
+def _database_error(error: Exception) -> int:
+    print(f"Database error: {error}", file=sys.stderr)
+    return 1
+
+
 def _audit(path: Path) -> int:
     print(f"Auditing database {path}...")
-    report = audit_database(path, _Progress(prefix="DB audit "))
+    try:
+        report = audit_database(path)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        return _database_error(error)
     for failure in report.failures:
         print(f"  FAIL {failure}")
     print(f"{report.valid}/{report.checked} states valid, {report.quarantined} quarantined")
     return 0 if report.ok else 1
 
 
-def _print_run_plan(tasks: list[RunTask], workers: int, output: Path | None) -> None:
+def _print_run_plan(tasks: Sequence[RunTask], workers: int, output: Path | None) -> None:
     first = tasks[0]
     ns = sorted({task.request.n for task in tasks})
-    seeds = sorted({task.request.seed for task in tasks})
     n_label = ",".join(str(n) for n in ns)
     order_label = ",".join(str(4 * n) for n in ns)
-    seed_label = str(seeds[0]) if len(seeds) == 1 else f"{seeds[0]}..{seeds[-1]}"
-    print(
-        f"Search: strategy={strategy_for(first.method)} n={n_label} order={order_label} "
-        f"runs={len(tasks)} seeds={seed_label}"
-    )
+    plan = f"Search: strategy={strategy_for(first.method)} n={n_label} order={order_label} runs={len(tasks)}"
     budget = ""
     start = ""
     if isinstance(first.method, SearchOptions):
+        seeds = sorted({task.request.seed for task in tasks})
+        seed_label = str(seeds[0]) if len(seeds) == 1 else f"{seeds[0]}..{seeds[-1]}"
+        plan += f" seeds={seed_label}"
         budget = f"budget={first.request.candidate_budget:,} candidate evaluations/run "
         start = f" start={first.method.start_kind}"
+    print(plan)
     print(f"  {budget}workers={workers}{start} output={output or 'disabled'}")
 
 
@@ -91,9 +85,12 @@ def _print_result(record: RunRecord, *, timings: bool) -> None:
     result = record.result
     request = result.request
     outcome = "solved" if result.solved else "unsolved"
+    searching = isinstance(record.method, SearchOptions)
+    seed = f" seed={request.seed}" if searching else ""
+    budget = f"/{request.candidate_budget}" if searching else ""
     print(
-        f"{strategy_for(record.method)} order={4 * request.n} seed={request.seed} {outcome} "
-        f"energy={result.energy} evaluations={result.candidate_evals}/{request.candidate_budget} "
+        f"{strategy_for(record.method)} order={4 * request.n}{seed} {outcome} "
+        f"energy={result.energy} evaluations={result.candidate_evals}{budget} "
         f"elapsed={result.elapsed_seconds:.3f}s  {record.metrics.display()}"
     )
     if timings:
@@ -105,79 +102,56 @@ def _print_result(record: RunRecord, *, timings: bool) -> None:
         for event in record.metrics.events:
             print(
                 f"  {event.phase:<12} energy={event.energy_before} -> {event.energy_after} "
+                f"best={event.best_energy} "
                 f"evaluations={event.evaluations} moves={event.accepted_moves}"
             )
 
 
-def _ignore_sigint() -> None:
-    """Leave Ctrl+C handling to the parent process."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+def _print_failure(failure: RunFailure) -> None:
+    request = failure.task.request
+    seed = f" seed={request.seed}" if isinstance(failure.task.method, SearchOptions) else ""
+    print(f"n={request.n}{seed} FAILED: {failure.message}")
 
 
-def _execute_parallel(tasks: list[RunTask], workers: int) -> _BatchResult:
+def _run_tasks(tasks: Sequence[RunTask], workers: int, *, timings: bool) -> BatchResult:
     total = len(tasks)
-    ordered: list[RunRecord | None] = [None] * total
-    failures: list[tuple[int, Exception]] = []
-    solved = 0
+    if workers <= 1:
+
+        def display_serial(completed: int, outcome: RunOutcome) -> None:
+            if total > 1:
+                print(f"[{completed}/{total}]", end=" ", flush=True)
+            if isinstance(outcome, RunFailure):
+                _print_failure(outcome)
+            else:
+                _print_result(outcome, timings=timings)
+
+        return run_batch(tasks, workers=workers, on_complete=display_serial)
+
+    solved = failed = 0
     best_energy: int | None = None
-    progress = _Progress(unit="runs")
-    indexes: dict[Future[RunRecord], int] = {}
-    with ProcessPoolExecutor(max_workers=workers, initializer=_ignore_sigint) as pool:
-        try:
-            for index, task in enumerate(tasks):
-                indexes[pool.submit(execute, task)] = index
-            for completed, future in enumerate(as_completed(indexes), 1):
-                index = indexes[future]
-                try:
-                    record = future.result()
-                except Exception as error:
-                    failures.append((index, error))
-                else:
-                    ordered[index] = record
-                    solved += int(record.result.solved)
-                    energy = record.result.energy
-                    best_energy = energy if best_energy is None else min(energy, best_energy)
-                progress(
-                    completed,
-                    total,
-                    f"solved={solved} failed={len(failures)} "
-                    f"best_e={best_energy if best_energy is not None else '-'}",
-                )
-        except KeyboardInterrupt:
-            for future in indexes:
-                future.cancel()
-            pool.shutdown(wait=True, cancel_futures=True)
-            raise
+    progress = _Progress()
 
-    for index, error in failures:
-        request = tasks[index].request
-        print(f"n={request.n} seed={request.seed} FAILED: {error}")
-    return _BatchResult([record for record in ordered if record is not None], len(failures))
-
-
-def _execute_all(tasks: list[RunTask], workers: int, *, timings: bool = False) -> _BatchResult:
-    if workers > 1 and len(tasks) > 1:
-        batch = _execute_parallel(tasks, workers)
-        for record in batch.records:
-            if timings or record.metrics.trace_phases:
-                _print_result(record, timings=timings)
-        return batch
-
-    records: list[RunRecord] = []
-    for index, task in enumerate(tasks, 1):
-        if len(tasks) > 1:
-            print(f"[{index}/{len(tasks)}]", end=" ", flush=True)
-        try:
-            record = execute(task)
-        except Exception as error:
-            print(f"n={task.request.n} seed={task.request.seed} FAILED: {error}")
+    def display_parallel(completed: int, outcome: RunOutcome) -> None:
+        nonlocal solved, failed, best_energy
+        if isinstance(outcome, RunFailure):
+            failed += 1
         else:
-            records.append(record)
-            _print_result(record, timings=timings)
-    return _BatchResult(records, len(tasks) - len(records))
+            solved += int(outcome.result.solved)
+            energy = outcome.result.energy
+            best_energy = energy if best_energy is None else min(energy, best_energy)
+        best = best_energy if best_energy is not None else "-"
+        progress(completed, total, f"solved={solved} failed={failed} best_e={best}")
+
+    batch = run_batch(tasks, workers=workers, on_complete=display_parallel)
+    for outcome in batch.outcomes:
+        if isinstance(outcome, RunFailure):
+            _print_failure(outcome)
+        elif timings or outcome.metrics.trace_phases:
+            _print_result(outcome, timings=timings)
+    return batch
 
 
-def _print_summary(records: list[RunRecord]) -> None:
+def _print_summary(records: Sequence[RunRecord]) -> None:
     by_n: dict[int, list[RunRecord]] = {}
     for record in records:
         by_n.setdefault(record.result.request.n, []).append(record)
@@ -284,22 +258,24 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
             return _audit(args.check)
         try:
             tasks = _plan_runs(args)
+            workers = effective_worker_count(args.workers, len(tasks))
         except ValueError as error:
             parser.error(str(error))
 
-        workers = min(args.workers, len(tasks))
-        if sys.platform == "win32" and workers > _WINDOWS_MAX_WORKERS:
-            parser.error(f"Windows supports at most {_WINDOWS_MAX_WORKERS} worker processes")
         output: Path | None = None if args.no_output else args.output
         if output is not None and output.exists():
-            check_database(output)
+            try:
+                check_database(output)
+            except (ValueError, OSError, sqlite3.Error) as error:
+                return _database_error(error)
         is_batch = len(tasks) > 1
         if is_batch or output is not None:
             _print_run_plan(tasks, workers, output)
-        batch = _execute_all(tasks, workers, timings=args.timings)
+        batch = _run_tasks(tasks, workers, timings=args.timings)
         records = batch.records
-        if batch.failed:
-            print(f"{batch.failed}/{len(tasks)} runs failed.")
+        failed = len(batch.failures)
+        if failed:
+            print(f"{failed}/{len(tasks)} runs failed.")
         if not records:
             print("No run completed successfully.")
             return 1
@@ -308,16 +284,16 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
         if output is not None:
             noun = "run" if len(records) == 1 else "runs"
             print(f"Saving {len(records)} {noun} to {output}...", flush=True)
-            save_runs(
-                output,
-                records,
-                _Progress(prefix="DB write "),
-                include_metrics=args.timings or args.trace_phases,
-            )
-        return int(batch.failed > 0)
-    except (DatabaseFormatError, OSError, sqlite3.Error) as error:
-        print(f"Database error: {error}", file=sys.stderr)
-        return 1
+            try:
+                saved = save_runs(
+                    output,
+                    records,
+                    include_metrics=args.timings or args.trace_phases,
+                )
+            except (ValueError, OSError, sqlite3.Error) as error:
+                return _database_error(error)
+            print(f"Saved {saved} {'run' if saved == 1 else 'runs'} to {output}.")
+        return int(failed > 0)
     except KeyboardInterrupt:
         print("\nInterrupted; pending work stopped.")
         return 130

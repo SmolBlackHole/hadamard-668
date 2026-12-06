@@ -25,6 +25,7 @@ def test_workflow_partitions_targeted_work_and_collects_trace_on_request() -> No
     assert traced.result.candidate_evals == traced.metrics.total_candidate_evals
     np.testing.assert_array_equal(traced.result.sequences, quiet.result.sequences)
     assert targeted.evaluations == 1_250 and targeted.proposals == 625
+    assert stats["stats_schema_version"] == 4
     assert stats["targeted_quenches"] == stats["quench_candidate_evals"] == 625
     assert sum(event.evaluations for event in events) == traced.result.candidate_evals
     assert quiet.metrics.to_dict()["phase_events"] == []

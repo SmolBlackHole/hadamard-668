@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -124,16 +124,6 @@ class StoredSolution:
     seed: int | None
 
 
-@dataclass(frozen=True, slots=True)
-class StoredRunSummary:
-    """Expose the small subset of a run used for start comparisons."""
-
-    seed: int | None
-    solved: bool
-    energy: int
-    elapsed_s: float | None
-
-
 def _connect(path: Path, mode: Literal["ro", "rw"]) -> sqlite3.Connection:
     uri = f"{path.resolve().as_uri()}?mode={mode}"
     connection = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
@@ -162,7 +152,7 @@ def _check_schema(connection: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def _read_database(path: Path) -> Generator[sqlite3.Connection, None, None]:
+def _read_database(path: Path) -> Generator[sqlite3.Connection]:
     if not path.is_file():
         raise FileNotFoundError(f"database does not exist: {path}")
     with closing(_connect(path, "ro")) as connection:
@@ -177,7 +167,7 @@ def check_database(path: Path) -> None:
 
 
 @contextmanager
-def write_database(path: Path) -> Generator[sqlite3.Connection, None, None]:
+def write_database(path: Path) -> Generator[sqlite3.Connection]:
     """Open one write transaction on the current schema, creating it for a new file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -366,36 +356,31 @@ def _prepare_record(
 def save_runs(
     db_path: Path,
     results: Sequence[RunRecord],
-    progress: Callable[[int, int], None] | None = None,
     *,
     include_metrics: bool = False,
-) -> None:
-    """Validate a batch before appending its snapshots and runs in one transaction."""
+) -> int:
+    """Validate, append and return the number of committed runs."""
     if not results:
-        return
+        return 0
     revision = _code_revision()
     prepared = [
         _prepare_record(record, revision, include_metrics=include_metrics) for record in results
     ]
-    total = len(prepared)
     with write_database(db_path) as connection:
-        for saved, (state, run) in enumerate(prepared, 1):
+        for state, run in prepared:
             write_run(connection, write_state(connection, state), run)
-            if progress is not None and saved < total:
-                progress(saved, total)
-    if progress is not None:
-        progress(total, total)
+    return len(prepared)
 
 
-def audit_database(path: Path, progress: Callable[[int, int], None] | None = None) -> AuditReport:
+def audit_database(path: Path) -> AuditReport:
     """Check stored snapshots and foreign keys through a consistent read-only snapshot."""
-    valid = quarantined = 0
+    checked = valid = quarantined = 0
     failures: list[str] = []
     with _read_database(path) as connection:
         connection.execute("BEGIN")
-        total = int(connection.execute("SELECT COUNT(*) FROM states").fetchone()[0])
         rows = connection.execute(f"SELECT {_STATE_COLUMNS} FROM states ORDER BY id")
-        for checked, row in enumerate(rows, 1):
+        for row in rows:
+            checked += 1
             if row["quarantine_reason"] is not None:
                 quarantined += 1
             else:
@@ -405,11 +390,9 @@ def audit_database(path: Path, progress: Callable[[int, int], None] | None = Non
                     failures.append(f"states id={row['id']}: {error}")
                 else:
                     valid += 1
-            if progress is not None:
-                progress(checked, total)
         for row in connection.execute("PRAGMA foreign_key_check"):
             failures.append(f"{row[0]} id={row[1]}: missing reference to {row[2]}")
-    return AuditReport(total, valid, quarantined, tuple(failures))
+    return AuditReport(checked, valid, quarantined, tuple(failures))
 
 
 def load_valid_solutions(db_path: Path) -> list[StoredSolution]:
@@ -442,20 +425,3 @@ def load_valid_solutions(db_path: Path) -> list[StoredSolution]:
                 )
             )
     return solutions
-
-
-def load_run_summaries(path: Path, n: int, strategy: str = "gs4") -> list[StoredRunSummary]:
-    """Read run measurements and state scores for one length and strategy."""
-    with _read_database(path) as connection:
-        return [
-            StoredRunSummary(row["seed"], bool(row["verified"]), row["energy"], row["elapsed_s"])
-            for row in connection.execute(
-                """
-                SELECT r.seed, s.verified, s.energy, r.elapsed_s FROM runs AS r
-                JOIN states AS s ON s.id = r.state_id
-                WHERE s.n = ? AND r.strategy = ? AND s.quarantine_reason IS NULL
-                ORDER BY r.seed, r.id
-                """,
-                (n, strategy),
-            )
-        ]

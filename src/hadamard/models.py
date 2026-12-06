@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from math import isfinite
@@ -10,7 +11,17 @@ from typing import Self
 import numpy as np
 import numpy.typing as npt
 
-SequenceArray = npt.NDArray[np.int8]
+type SequenceArray = npt.NDArray[np.int8]
+
+
+def validate_tabu_weights(tenure: float, decay: float, noise: float) -> None:
+    """Validate the weights used to rank moves in a Tabu walk."""
+    if not isfinite(tenure) or tenure < 0:
+        raise ValueError("Tabu tenure must be finite and non-negative")
+    if not 0 <= decay <= 1:
+        raise ValueError("Tabu decay must be between zero and one")
+    if not isfinite(noise) or noise < 0:
+        raise ValueError("Tabu noise must be finite and non-negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,12 +56,7 @@ class SearchConfig:
     def __post_init__(self) -> None:
         if self.tabu_steps < 0:
             raise ValueError("Tabu steps must be non-negative")
-        if not isfinite(self.tabu_tenure) or self.tabu_tenure < 0:
-            raise ValueError("Tabu tenure must be finite and non-negative")
-        if not 0 <= self.tabu_decay <= 1:
-            raise ValueError("Tabu decay must be between zero and one")
-        if not isfinite(self.tabu_noise) or self.tabu_noise < 0:
-            raise ValueError("Tabu noise must be finite and non-negative")
+        validate_tabu_weights(self.tabu_tenure, self.tabu_decay, self.tabu_noise)
         if self.escape_quench_budget <= 0:
             raise ValueError("escape quench budget must be positive")
 
@@ -113,12 +119,16 @@ class Phase(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PhaseEvent:
-    """Describe an observed phase without exposing mutable solver state."""
+    """Report working-state energy around a phase and the best known energy."""
 
     phase: Phase
     energy_before: int
     energy_after: int
+    best_energy: int
     evaluations: int
     accepted_moves: int
     elapsed_seconds: float
     proposals: int = 0
+
+
+type PhaseObserver = Callable[[PhaseEvent], None]

@@ -85,6 +85,20 @@ preserve the exact constructions and historical experiment data.
       3.15. Run a 668 reference, a two-worker sweep, the read-only catalog and
       an explicit legacy import with the built distribution.
 
+## 7. Consolidate the execution pipeline on Python 3.15 (complete)
+
+- [x] Limit packaging, tooling, CI and the dependency lock to Python 3.15.
+- [x] Keep Tabu scores consistent for finite parameters, use the actual budget
+      needed for a Tabu step, and derive accounting and trace from each phase's
+      reported work. Distinguish the working state from the best result.
+- [x] Share ordered batch execution between the CLI and the start benchmark.
+      Keep progress and terminal formatting at the CLI boundary.
+- [x] Return the committed write count from SQLite. Keep terminal callbacks out
+      of the transaction and remove the obsolete benchmark query.
+- [x] Pass 108 tests with the locked Python 3.15 environment. Check the 668
+      reference, parallel partial success, SQLite audit, in-memory benchmark
+      and extreme Tabu weights using the built distribution.
+
 ## Research backlog
 
 Keep the independent bitmask audit, GF(2) parity repair, neighborhood design,

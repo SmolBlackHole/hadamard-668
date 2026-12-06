@@ -5,14 +5,18 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache
+from sys import float_info
 
 import numpy as np
 import numpy.typing as npt
 
-from ..models import SequenceArray
+from ..models import SequenceArray, validate_tabu_weights
 from .escape import targeted_columns
 from .kernels import tabu_walk
 from .state import validate_sequences
+
+# Keep the three weight terms and a signed 64-bit candidate score within float64.
+_MAX_UNSCALED_TABU_WEIGHT = float_info.max / (4.0 * (1 << 63))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,10 +108,21 @@ class NegacyclicTracker:
         """Walk over a snapshot and return the number of executed steps."""
         if steps <= 0:
             return 0
-        samples = noise * rng.random((steps, *self._sequences.shape))
-        return self._walk(samples, tenure, decay)
+        validate_tabu_weights(tenure, decay, noise)
+        scale = max(tenure, noise)
+        if scale <= _MAX_UNSCALED_TABU_WEIGHT:
+            scale = 1.0
+        samples = (noise / scale) * rng.random((steps, *self._sequences.shape))
+        return self._walk(samples, tenure / scale, decay, base_weight=1.0 / scale)
 
-    def _walk(self, noise: npt.NDArray[np.float64], tenure: float, decay: float) -> int:
+    def _walk(
+        self,
+        noise: npt.NDArray[np.float64],
+        tenure: float,
+        decay: float,
+        *,
+        base_weight: float = 1.0,
+    ) -> int:
         sequences, deltas, norms, residual, score, steps = tabu_walk(
             self._sequences.copy(),
             self._deltas.copy(),
@@ -120,6 +135,7 @@ class NegacyclicTracker:
             noise,
             float(tenure),
             float(decay),
+            base_weight,
         )
         if score < self._score:
             self._sequences = sequences

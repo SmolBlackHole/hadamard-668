@@ -1,7 +1,7 @@
 # Hadamard-668
 
 [![Quality](https://github.com/SmolBlackHole/hadamard-668/actions/workflows/quality.yml/badge.svg)](https://github.com/SmolBlackHole/hadamard-668/actions/workflows/quality.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://python.org)
+[![Python 3.15](https://img.shields.io/badge/python-3.15-blue)](https://www.python.org/downloads/)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 
 CPU-based research software for finding real Hadamard matrices in the negacyclic
@@ -14,7 +14,7 @@ SQLite-backed experiments. A search can finish without a solution.
 
 ## Quick start
 
-Clone the repository and install it with Python 3.11 or newer:
+Clone the repository and install it with Python 3.15:
 
 ```bash
 git clone https://github.com/SmolBlackHole/hadamard-668.git

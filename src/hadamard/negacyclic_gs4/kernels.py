@@ -26,6 +26,7 @@ def tabu_walk(
     noise: npt.NDArray[np.float64],
     tenure: float,
     decay: float,
+    base_weight: float,
 ) -> tuple[
     SequenceArray,
     npt.NDArray[np.int8],
@@ -40,6 +41,7 @@ def tabu_walk(
     Geometry arrays describe which singleton deltas the chosen flip changes.
     Noise has one ``(4, n)`` matrix per allowed step. Returned state buffers
     are initialized only if the returned reduced score improved on the start.
+    Base weight, tenure, and noise use the same scale for score comparisons.
     """
     n_sequences, n_columns = sequences.shape
     n_lags = residual.size
@@ -53,7 +55,7 @@ def tabu_walk(
 
     for step in range(noise.shape[0]):
         best_penalized = np.inf
-        index = 0
+        index = -1
         chosen_delta = 0
         for candidate in range(sequences.size):
             delta_score = int(squared_norms[candidate])
@@ -61,13 +63,15 @@ def tabu_walk(
                 delta_score += 2 * int(deltas[candidate, lag]) * int(residual[lag])
             sequence, column = divmod(candidate, n_columns)
             penalized = (score + delta_score) * (
-                1.0 + penalties[sequence, column] + noise[step, sequence, column]
+                base_weight + penalties[sequence, column] + noise[step, sequence, column]
             )
             if penalized < best_penalized:
                 best_penalized = penalized
                 index = candidate
                 chosen_delta = delta_score
 
+        if index < 0:
+            raise ValueError("Tabu walk found no candidate with a finite weighted score")
         sequence, column = divmod(index, n_columns)
         score += chosen_delta
         for lag in range(n_lags):

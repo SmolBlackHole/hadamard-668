@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from base64 import b64decode
-from binascii import Error as Base64Error
 from contextlib import closing
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -65,7 +64,7 @@ def _state_from_legacy(
         raise ValueError("invalid base64 payload")
     try:
         raw = b64decode(encoded, validate=True)
-    except (Base64Error, ValueError):
+    except ValueError:
         raise ValueError("invalid base64 payload") from None
 
     digest = sha256(raw).hexdigest()

@@ -91,8 +91,9 @@ Q_i'\left(1+\mathrm{tabu}_i+\mathrm{noise}_i\right).
 The walk explores an isolated tracker snapshot, including sideways and uphill
 steps. The outer tracker adopts the best visited state if it strictly improves
 on the starting energy. The statistics include every executed Tabu step.
-Kernel preparation occurs before the search timer when the budget can fund a
-step.
+The tracker scales extreme finite weights together before passing them to
+the kernel. Kernel preparation runs before the search timer when the budget
+can fund a full stalled greedy scan and one Tabu step, totaling `8n` scores.
 
 ## Targeted escape
 

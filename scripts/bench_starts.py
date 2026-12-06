@@ -1,81 +1,39 @@
-"""Benchmark: random vs cyclic starts (SQLite-backed, worker-safe)."""
+"""Compare random and cyclic starts using the shared run batch."""
 
-from __future__ import annotations
-
-import subprocess
-import sys
-from collections.abc import Sequence
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from hadamard.storage import StoredRunSummary, load_run_summaries
-
-PROJ = Path(__file__).resolve().parent.parent
+from hadamard.batch import run_batch
+from hadamard.models import SearchConfig, SolveRequest
+from hadamard.negacyclic_gs4.starts import StartKind
+from hadamard.workflow import RunRecord, RunTask, SearchOptions
 
 
 def run_sweep(
-    n: int,
-    seeds: int,
-    candidate_budget: int,
-    extra_args: Sequence[str],
-    label: str,
-) -> list[StoredRunSummary]:
-    """Run one isolated start-state sweep and remove its temporary database.
+    n: int, seeds: int, candidate_budget: int, start_kind: StartKind, *, workers: int = 8
+) -> tuple[RunRecord, ...]:
+    """Run one start mode for consecutive seeds beginning at 42."""
+    if seeds < 1:
+        raise ValueError("seeds must be positive")
+    method = SearchOptions(SearchConfig(targeted_escape=False), start_kind)
+    tasks = [
+        RunTask(SolveRequest(n, 42 + offset, candidate_budget), method) for offset in range(seeds)
+    ]
+    batch = run_batch(tasks, workers=workers)
+    if failures := batch.failures:
+        details = "; ".join(
+            f"seed={failure.task.request.seed}: {failure.message}" for failure in failures
+        )
+        raise RuntimeError(f"{start_kind}: {len(failures)}/{seeds} runs failed: {details}")
 
-    Args:
-        n: GS4 sequence length.
-        seeds: Number of consecutive seeds to run.
-        candidate_budget: Candidate evaluations allowed per seed.
-        extra_args: Additional arguments forwarded to ``run.py``.
-        label: Label for terminal output.
-
-    Returns:
-        Outcomes loaded from the temporary result database.
-
-    Note:
-        ``run_sweep()`` starts a full solver benchmark. Importing the module
-        does not execute it; invoke the script explicitly when the cost is
-        intended.
-    """
-    with TemporaryDirectory(prefix="hadamard-starts-") as directory:
-        out = Path(directory) / "benchmark.db"
-        cmd: list[str] = [
-            sys.executable,
-            str(PROJ / "run.py"),
-            "--sweep",
-            "gs4",
-            str(n),
-            "--seeds",
-            str(seeds),
-            "--candidate-budget",
-            str(candidate_budget),
-            "--workers",
-            "8",
-            "--output",
-            str(out),
-            *extra_args,
-        ]
-        subprocess.run(cmd, check=True, cwd=PROJ)
-        entries = load_run_summaries(out, n)
-
-    solved = sum(entry.solved for entry in entries)
-    best_energy = min((entry.energy for entry in entries), default=None)
-    total_seconds = sum(entry.elapsed_s for entry in entries if entry.elapsed_s is not None)
+    records = batch.records
+    solved = sum(record.result.solved for record in records)
+    best_energy = min(record.result.energy for record in records)
+    total_seconds = sum(record.result.elapsed_seconds for record in records)
     print(
-        f"  {label}: n={n} {solved}/{len(entries)} solved "
+        f"  {start_kind}: n={n} {solved}/{len(records)} solved "
         f"best_energy={best_energy} {total_seconds:.1f}s"
     )
-    return entries
+    return records
 
 
 if __name__ == "__main__":
-    for n, seeds, candidate_budget in [(44, 30, 100_000_000)]:
-        print(f"\n=== n={n} ===")
-        run_sweep(n, seeds, candidate_budget, ["--no-targeted-escape"], "random")
-        run_sweep(
-            n,
-            seeds,
-            candidate_budget,
-            ["--start-kind", "cyclic", "--no-targeted-escape"],
-            "cyclic",
-        )
+    for kind in StartKind:
+        run_sweep(44, 30, 100_000_000, kind)

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from functools import partial
+from time import perf_counter
 
 import numpy as np
 
-from .models import PhaseEvent, SearchConfig
+from .models import PhaseObserver, SearchConfig, SolveRequest, SolveResult
+from .negacyclic_gs4.construction import paley_ng_sequences
 from .negacyclic_gs4.starts import StartKind, initial_sequences
 from .negacyclic_gs4.tracker import NegacyclicTracker, prepare_tabu_kernel
 from .negacyclic_gs4.verification import verify_candidate
@@ -19,11 +20,11 @@ _DEFAULT_CONFIG = SearchConfig()
 def create_solver(
     config: SearchConfig = _DEFAULT_CONFIG,
     *,
-    start_kind: StartKind | str = StartKind.RANDOM,
-    observers: tuple[Callable[[PhaseEvent], None], ...] = (),
+    start_kind: StartKind = StartKind.RANDOM,
+    observers: tuple[PhaseObserver, ...] = (),
 ) -> Solver[NegacyclicTracker]:
     """Build the serial GS4 search with a fresh tracker for each solve request."""
-    build_start = partial(initial_sequences, StartKind(start_kind))
+    build_start = partial(initial_sequences, start_kind)
 
     def tabu_walk(tracker: NegacyclicTracker, steps: int, rng: np.random.Generator) -> int:
         return tracker.tabu(
@@ -40,3 +41,11 @@ def create_solver(
         prepare_tabu=prepare_tabu_kernel,
         targeted_starts=NegacyclicTracker.targeted_starts,
     )
+
+
+def solve_paley(request: SolveRequest) -> SolveResult:
+    """Construct and independently verify an exact Paley/Ito result."""
+    started = perf_counter()
+    sequences = paley_ng_sequences(request.n)
+    verify_candidate(sequences)
+    return SolveResult.from_sequences(request, sequences, 0, 0, perf_counter() - started, True)

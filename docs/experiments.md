@@ -17,6 +17,7 @@ are not part of the canonical evidence.
     - [Quick orbit](#quick-orbit)
   - [Persistence and verification](#persistence-and-verification)
   - [Candidate evaluations](#candidate-evaluations)
+  - [Statistics schema v4](#statistics-schema-v4)
   - [Statistics schema v3](#statistics-schema-v3)
   - [Statistics schema v2](#statistics-schema-v2)
   - [Phase traces](#phase-traces)
@@ -126,10 +127,10 @@ comparable to candidate counts from other implementations.
 Historical results from the recursive `construct` strategy have a separate
 [budget limitation](constructions.md#recursive-budget-limitation).
 
-## Statistics schema v3
+## Statistics schema v4
 
 With `--timings` or `--trace-phases`, the SQLite writer stores
-`stats_json.stats_schema_version = 3`. Observers accumulate work, moves, and
+`stats_json.stats_schema_version = 4`. Observers accumulate work, moves, and
 elapsed time from completed phases. Runs always keep total candidate
 evaluations and elapsed time.
 The evaluation fields are `greedy_candidate_evals`, `tabu_candidate_evals`,
@@ -138,8 +139,13 @@ The evaluation fields are `greedy_candidate_evals`, `tabu_candidate_evals`,
 proposals count as escape work, and search inside them counts as quench work.
 
 `solve_phase` records the phase that reached zero energy. The exact Paley/Ito
-path records zero search evaluations. The version is stored with the optional
-statistics. A legacy import preserves existing version 2 statistics.
+path records zero search evaluations.
+
+## Statistics schema v3
+
+Version 3 used the same aggregate counters. During targeted escape,
+`energy_after` used the working tracker's energy for unsolved quenches and
+zero for a successful quench. Existing statistics retain their recorded version.
 
 ## Statistics schema v2
 
@@ -165,8 +171,9 @@ With `--trace-phases`, the solver records compact events for
 INITIALIZE -> GREEDY -> TABU -> TARGETED or RANDOM_KICK -> GREEDY
 ```
 
-Version 3 events include the phase, exact energy before and after it,
-evaluations, accepted moves, elapsed seconds, and targeted proposal count.
+Version 4 events include the phase, working tracker energy before and after it,
+best energy found so far, evaluations, accepted moves, elapsed seconds, and
+targeted proposal count.
 Version 2 events use reduced `Q` values and also include move directions and
 endpoint hashes.
 
