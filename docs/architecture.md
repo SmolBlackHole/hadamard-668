@@ -9,56 +9,73 @@ Parent: [Documentation index](README.md)
   - [Execution flow](#execution-flow)
   - [Ownership](#ownership)
   - [Acceptance boundary](#acceptance-boundary)
+  - [Solver composition](#solver-composition)
 
 ## Execution flow
 
 ```mermaid
 flowchart TD
-    CLI["run.py: seeds and configuration"] --> Pipeline["pipeline.execute"]
+    Launcher["run.py"] --> CLI["hadamard.cli"]
+    Installed["python -m hadamard"] --> CLI
+    CLI --> Pipeline["hadamard.workflow.execute"]
+    CLI --> Audit["SQLite audit"]
     Pipeline --> Strategy{"Strategy"}
     Strategy -->|gs4| Search["Heuristic search"]
     Strategy -->|paley-ng| Exact["Paley/Ito or input error"]
-    Strategy -->|construct| Dispatch["Paley, recursive doubling or GS4 fallback"]
-    Search --> Candidate{"Q = 0?"}
+    Search --> Candidate{"Energy = 0?"}
     Candidate -->|yes| Verify["Residual and full matrix verification"]
     Candidate -->|no| Result["Run result"]
     Exact --> Verify
-    Dispatch --> Result
     Verify --> Result
     Result --> Store["Optional SQLite persistence"]
-    Store --> Audit["Optional database audit"]
 ```
 
-The `construct` dispatcher verifies a successful candidate before returning it;
-its detailed control flow and budget caveat are in [Constructions](constructions.md).
+The batch CLI supports `gs4` and `paley-ng`. The latter runs the deterministic
+order-208 reference described in [Constructions](constructions.md).
 
 ## Ownership
 
 | Module | Responsibility |
 | --- | --- |
-| `run.py` | CLI, workers, progress, output and database audit |
-| `src/models.py` | Domain values, budgets, configuration and result records |
-| `src/generator.py` | Strategies and initial states |
-| `src/pipeline.py` | End-to-end execution and acceptance boundary |
-| `src/tracker.py` | Exact search energy and incremental flip caches |
-| `src/solver.py` | Heuristic search phases |
-| `src/constructions.py` | Canonical exact sequence constructions |
-| `src/builder.py` | Pure GS4 matrix construction |
-| `src/verify.py` | Residual, matrix and database verification |
-| `src/canonical.py` | Exact and quick-orbit state identities |
-| `src/output.py` | SQLite persistence and migration |
-| `src/solution_analysis.py` | Versioned solution features and catalog analysis |
+| `run.py` | Repository launcher for `hadamard.cli` with a default database path |
+| `src/hadamard/cli.py` | Argument parsing, seeds, sweeps, workers and terminal output |
+| `src/hadamard/workflow.py` | Typed run tasks, strategy selection and run records |
+| `src/hadamard/app.py` | Solver, tracker, verifier and observer composition |
+| `src/hadamard/models.py` | Search requests, configuration, results and phase events |
+| `src/hadamard/solver.py` | Search phases and candidate accounting |
+| `src/hadamard/monitoring.py` | Observer-based phase timings and run statistics |
+| `src/hadamard/negacyclic_gs4/` | GS4 starts, construction, independent verification, state identity, tracker and kernels |
+| `src/hadamard/storage.py` | SQLite run records, solution catalog and database audit |
 
-The standalone interleaver and deinterleaver research programs are described in
-[Development](development.md#research-utilities). They are outside this pipeline.
+The production workflow lives in `src/hadamard`. The top-level modules in
+`src/` belong to the historical comparison workflow and its research tools.
+See [Development](development.md#research-utilities) for those tools.
 
 ## Acceptance boundary
 
-The search operates on four binary sequences, not a full matrix. A zero-energy
-candidate must pass independent verification before the pipeline accepts it as a
-solution: validate the sequence equations, build the matrix, then check row norms
-and pairwise orthogonality.
+The search operates on four binary sequences. A zero-energy candidate must
+pass independent verification before the workflow accepts it as a solution.
+The verifier checks the sequence equations, builds the matrix and checks row
+norms and pairwise orthogonality.
 
-An unsolved best state remains a useful run record. It is not a Hadamard matrix.
-The database audit checks stored payloads and identities without rebuilding every
-matrix; see [Experiments](experiments.md) for its exact contract.
+The workflow also records the best state reached on unsolved runs.
+The database audit checks stored payloads and identities. See
+[Experiments](experiments.md) for its exact contract.
+
+## Solver composition
+
+The CLI creates one typed task per seed. Each task carries the search request,
+configuration and selected GS4 start. `hadamard.app.create_app` supplies the
+start generator, tracker factory, independent verifier and optional observers.
+The run record carries the original solver result and its measurements to the
+CLI and SQLite writer.
+
+The solver controls candidate order and budget. The negacyclic GS4 tracker owns
+the working sequence array and caches. Its Tabu kernel consumes an isolated
+snapshot and hands back an improved state. The solver prepares that kernel before
+the run timer when the budget can fund a Tabu step.
+
+For targeted escape, the backend supplies candidate start states and the solver
+runs the same search loop with a fresh tracker for each quench. The outer budget
+covers each proposed start and every nested evaluation. One aggregate phase event
+accounts for the targeted work.

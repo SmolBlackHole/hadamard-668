@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
 
 import numpy as np
@@ -27,11 +28,6 @@ class Tracker(Protocol):
         """Return the energy of the current sequences."""
         ...
 
-    @property
-    def reduced_score(self) -> int:
-        """Return the score used for the low-score escape threshold."""
-        ...
-
     def flip_batch(self, start: int, stop: int) -> npt.NDArray[np.int64]:
         """Score the given range of flat flips without changing the state."""
         ...
@@ -44,11 +40,21 @@ class Tracker(Protocol):
 TrackerT = TypeVar("TrackerT", bound=Tracker)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _SearchOutcome:
+    sequences: SequenceArray
+    energy: int
+    evaluations: int
+    moves: int
+    proposals: int = 0
+
+
 class Solver(Generic[TrackerT]):
     """Search with a fresh tracker per run and verify any zero-energy result.
 
     The optional Tabu operation belongs to the tracker representation. It may
     adopt a strict improvement and returns the number of steps it evaluated.
+    The optional targeted-start provider supplies states for independent searches.
     """
 
     def __init__(
@@ -61,6 +67,7 @@ class Solver(Generic[TrackerT]):
         observers: tuple[Callable[[PhaseEvent], None], ...] = (),
         tabu_walk: Callable[[TrackerT, int, np.random.Generator], int] | None = None,
         prepare_tabu: Callable[[], None] | None = None,
+        targeted_starts: Callable[[TrackerT], Iterable[SequenceArray]] | None = None,
     ) -> None:
         self._tracker_factory = tracker_factory
         self._initial_state = initial_state
@@ -69,6 +76,7 @@ class Solver(Generic[TrackerT]):
         self._observers = observers
         self._tabu_walk = tabu_walk
         self._prepare_tabu = prepare_tabu
+        self._targeted_starts = targeted_starts
 
     def solve(self, request: SolveRequest) -> SolveResult:
         """Return the best state within the candidate budget."""
@@ -79,21 +87,57 @@ class Solver(Generic[TrackerT]):
         initial_energy = tracker.energy
         initialization_elapsed = time.perf_counter() - initialization_started
 
-        tabu_walk = self._tabu_walk if self._config.tabu_steps > 0 else None
-        first_tabu_cost = min(_SCAN_BATCH_SIZE, candidate_count) + candidate_count
         if (
             initial_energy > 0
-            and tabu_walk is not None
+            and self._config.tabu_steps > 0
+            and self._tabu_walk is not None
             and self._prepare_tabu is not None
-            and request.candidate_budget >= first_tabu_cost
+            and request.candidate_budget >= self._first_tabu_cost(candidate_count)
         ):
             self._prepare_tabu()
 
         search_started = time.perf_counter()
-        self._emit(Phase.INITIALIZE, initial_energy, initial_energy, 0, 0, initialization_elapsed)
+        self._emit(
+            Phase.INITIALIZE,
+            initial_energy,
+            initial_energy,
+            0,
+            0,
+            initialization_elapsed if self._observers else None,
+        )
+        outcome = self._search(tracker, rng, request.candidate_budget)
+        verified = outcome.energy == 0
+        if verified:
+            self._verify(outcome.sequences)
+        return SolveResult(
+            request=request,
+            sequences=outcome.sequences,
+            energy=outcome.energy,
+            candidate_evals=outcome.evaluations,
+            elapsed_seconds=initialization_elapsed + (time.perf_counter() - search_started),
+            verified=verified,
+        )
+
+    def _search(
+        self,
+        tracker: TrackerT,
+        rng: np.random.Generator,
+        budget: int,
+        *,
+        nested: bool = False,
+    ) -> _SearchOutcome:
+        candidate_count = tracker.sequences.size
+        tabu_walk = self._tabu_walk if self._config.tabu_steps > 0 else None
+        targeted_starts = (
+            self._targeted_starts if self._config.targeted_escape and not nested else None
+        )
+        observed = bool(self._observers) and not nested
         best_sequences = tracker.sequences.copy()
-        best_energy = initial_energy
+        best_energy = tracker.energy
+        plateau_energy = best_energy
+        plateau_visits = 0
         evaluations = 0
+        moves = 0
 
         def remember_improvement() -> None:
             nonlocal best_sequences, best_energy
@@ -101,13 +145,14 @@ class Solver(Generic[TrackerT]):
                 best_sequences = tracker.sequences.copy()
                 best_energy = tracker.energy
 
-        while evaluations < request.candidate_budget and best_energy > 0:
-            remaining = request.candidate_budget - evaluations
-            phase_started = self._phase_start()
+        while evaluations < budget and best_energy > 0:
+            remaining = budget - evaluations
+            phase_started = time.perf_counter() if observed else None
             before = tracker.energy
             scan_cost = self._greedy_scan(tracker, min(remaining, candidate_count))
             improved = tracker.energy < before
             evaluations += scan_cost
+            moves += improved
             self._emit(
                 Phase.GREEDY,
                 before,
@@ -121,22 +166,19 @@ class Solver(Generic[TrackerT]):
             if best_energy == 0 or remaining == 0:
                 break
 
-            tabu_steps = min(self._config.tabu_steps, remaining // candidate_count)
-            can_escape = self._config.kick or (tabu_walk is not None and tabu_steps > 0)
-            low_score = self._config.qwindow_high > 0 and (
-                tracker.reduced_score <= self._config.qwindow_high
-            )
-            if improved and (not low_score or not can_escape):
+            if improved:
                 continue
 
+            tabu_steps = min(self._config.tabu_steps, remaining // candidate_count)
             if tabu_walk is not None and tabu_steps > 0:
-                phase_started = self._phase_start()
+                phase_started = time.perf_counter() if observed else None
                 before = tracker.energy
                 steps = tabu_walk(tracker, tabu_steps, rng)
                 if not 0 <= steps <= tabu_steps:
                     raise ValueError("Tabu walk reported work outside its step limit")
                 tabu_cost = steps * candidate_count
                 evaluations += tabu_cost
+                moves += steps
                 remaining -= tabu_cost
                 self._emit(
                     Phase.TABU,
@@ -153,14 +195,37 @@ class Solver(Generic[TrackerT]):
             if remaining == 0:
                 break
             if not self._config.kick:
-                if improved or (tabu_walk is not None and remaining >= first_tabu_cost):
+                if tabu_walk is not None and remaining >= self._first_tabu_cost(candidate_count):
                     continue
                 break
 
-            phase_started = self._phase_start()
+            if targeted_starts is not None and tracker.energy <= plateau_energy:
+                plateau_visits = plateau_visits + 1 if tracker.energy == plateau_energy else 0
+                plateau_energy = tracker.energy
+                if plateau_visits >= 2 and remaining > 1:
+                    phase_started = time.perf_counter() if observed else None
+                    quenched = self._quench(tracker, targeted_starts(tracker), rng, remaining)
+                    targeted_starts = None
+                    evaluations += quenched.evaluations
+                    moves += quenched.moves
+                    if quenched.energy < best_energy:
+                        best_sequences, best_energy = quenched.sequences, quenched.energy
+                    self._emit(
+                        Phase.TARGETED,
+                        plateau_energy,
+                        0 if quenched.energy == 0 else tracker.energy,
+                        quenched.evaluations,
+                        quenched.moves,
+                        self._phase_elapsed(phase_started),
+                        proposals=quenched.proposals,
+                    )
+                    continue
+
+            phase_started = time.perf_counter() if observed else None
             before = tracker.energy
             self._random_kick(tracker, rng)
             evaluations += 1
+            moves += 1
             self._emit(
                 Phase.RANDOM_KICK,
                 before,
@@ -171,17 +236,38 @@ class Solver(Generic[TrackerT]):
             )
             remember_improvement()
 
-        verified = best_energy == 0
-        if verified:
-            self._verify(best_sequences)
-        return SolveResult(
-            request=request,
-            sequences=best_sequences,
-            energy=best_energy,
-            candidate_evals=evaluations,
-            elapsed_seconds=initialization_elapsed + (time.perf_counter() - search_started),
-            verified=verified,
-        )
+        return _SearchOutcome(best_sequences, best_energy, evaluations, moves)
+
+    def _quench(
+        self,
+        tracker: TrackerT,
+        starts: Iterable[SequenceArray],
+        rng: np.random.Generator,
+        budget: int,
+    ) -> _SearchOutcome:
+        """Search starts independently and charge each start and its nested work."""
+        best_sequences = tracker.sequences.copy()
+        best_energy = tracker.energy
+        evaluations = 0
+        moves = 0
+        proposals = 0
+        proposed = iter(starts)
+        while budget - evaluations > 1 and best_energy > 0:
+            start = next(proposed, None)
+            if start is None:
+                break
+            limit = min(self._config.escape_quench_budget, budget - evaluations - 1)
+            outcome = self._search(self._tracker_factory(start), rng, limit, nested=True)
+            evaluations += 1 + outcome.evaluations
+            moves += 1 + outcome.moves
+            proposals += 1
+            if outcome.energy < best_energy:
+                best_sequences, best_energy = outcome.sequences, outcome.energy
+        return _SearchOutcome(best_sequences, best_energy, evaluations, moves, proposals)
+
+    @staticmethod
+    def _first_tabu_cost(candidate_count: int) -> int:
+        return min(_SCAN_BATCH_SIZE, candidate_count) + candidate_count
 
     @staticmethod
     def _greedy_scan(tracker: Tracker, limit: int) -> int:
@@ -203,12 +289,9 @@ class Solver(Generic[TrackerT]):
         for row in rows:
             tracker.accept(int(row) * n_columns + int(columns[row]))
 
-    def _phase_start(self) -> float | None:
-        return time.perf_counter() if self._observers else None
-
     @staticmethod
-    def _phase_elapsed(started: float | None) -> float:
-        return time.perf_counter() - started if started is not None else 0.0
+    def _phase_elapsed(started: float | None) -> float | None:
+        return time.perf_counter() - started if started is not None else None
 
     def _emit(
         self,
@@ -217,9 +300,11 @@ class Solver(Generic[TrackerT]):
         after: int,
         evaluations: int,
         moves: int,
-        elapsed: float,
+        elapsed: float | None,
+        *,
+        proposals: int = 0,
     ) -> None:
-        if not self._observers:
+        if elapsed is None:
             return
         event = PhaseEvent(
             phase=phase,
@@ -228,6 +313,7 @@ class Solver(Generic[TrackerT]):
             evaluations=evaluations,
             accepted_moves=moves,
             elapsed_seconds=elapsed,
+            proposals=proposals,
         )
         for observer in self._observers:
             observer(event)

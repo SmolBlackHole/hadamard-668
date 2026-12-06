@@ -17,6 +17,7 @@ are not part of the canonical evidence.
     - [Quick orbit](#quick-orbit)
   - [Persistence and verification](#persistence-and-verification)
   - [Candidate evaluations](#candidate-evaluations)
+  - [Statistics schema v3](#statistics-schema-v3)
   - [Statistics schema v2](#statistics-schema-v2)
   - [Phase traces](#phase-traces)
   - [Ablations](#ablations)
@@ -122,10 +123,10 @@ flowchart TD
 
 ## Persistence and verification
 
-`save_runs()` writes a batch in one transaction. Every `RunResult` is stored
-in `runs`. At `energy == 0`, the pipeline has already checked the candidate
-against the residual equations and the full matrix; it is also stored in
-`solutions` with `INSERT OR IGNORE`.
+`hadamard.storage.save_runs()` writes a batch in one transaction. It stores each
+`RunRecord` in `runs` and inserts verified solutions in `solutions` with
+`INSERT OR IGNORE`. The workflow checks the residual equations and the full
+matrix before accepting a solution.
 
 For new rows, the legacy `sha256` column mirrors `validation_hash`. The
 existing uniqueness constraint remains on `sha256`.
@@ -159,13 +160,26 @@ actually evaluated. These values support paired comparisons within the same
 solver revision. They are not hardware-independent operations or directly
 comparable to candidate counts from other implementations.
 
-The recursive `construct` strategy has a separate
+Historical results from the recursive `construct` strategy have a separate
 [budget limitation](constructions.md#recursive-budget-limitation).
+
+## Statistics schema v3
+
+The production workflow writes `stats_json.stats_schema_version = 3`.
+Observers accumulate work, moves, and elapsed time from completed phases.
+The evaluation fields are `greedy_candidate_evals`, `tabu_candidate_evals`,
+`escape_candidate_evals`, and `quench_candidate_evals`. Their sum equals
+`total_candidate_evals` and the run's `candidate_evals` column. Targeted
+proposals count as escape work, and search inside them counts as quench work.
+
+`solve_phase` records the phase that reached zero energy. The exact Paley/Ito
+path records zero search evaluations. The version is stored with each run;
+existing version 2 records remain readable in the same SQLite tables.
 
 ## Statistics schema v2
 
-`stats_json.stats_schema_version = 2` separates work, accepted transitions,
-and solution origin.
+The historical workflow writes `stats_json.stats_schema_version = 2`.
+These records separate work, accepted transitions, and solution origin.
 
 | Group | Fields |
 | --- | --- |
@@ -186,17 +200,20 @@ With `--trace-phases`, the solver records compact events for
 INITIALIZE -> GREEDY -> TABU -> TARGETED or RANDOM_KICK -> GREEDY
 ```
 
-Each event includes `Q` before and after the phase, the lowest `Q` visited,
-candidate work, move directions, and the endpoint's exact and canonical hashes.
+Version 3 events include the phase, exact energy before and after it,
+evaluations, accepted moves, elapsed seconds, and targeted proposal count.
+Version 2 events use reduced `Q` values and also include move directions and
+endpoint hashes.
 
 A targeted event summarizes several branched starts and nested searches. It
 is not a single topological edge in the state space.
 
 ## Ablations
 
-`scripts.ablation` compares configurations using the same seeds and candidate
-budget. Before its first measurement, each worker performs an untimed warm-up
-of 10,000 candidate evaluations to keep Numba compilation out of the comparison.
+`scripts.ablation` compares reference solver configurations using the same
+seeds and candidate budget. Before its first measurement, each worker performs
+an untimed warm-up of 10,000 candidate evaluations to keep Numba compilation
+out of the comparison.
 
 ```bash
 python -m scripts.ablation --targeted --n 43 --n 47 --n 51 \
@@ -260,6 +277,9 @@ coverage depend on the database supplied; retain that database and the code
 revision when reporting results.
 
 ## Database migration
+
+Archives created before the identity columns were introduced need a migration
+before the read-only audit can check them.
 
 ```bash
 python -m scripts.migrate_database data/hadamard.db

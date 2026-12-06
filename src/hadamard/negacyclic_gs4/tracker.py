@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cache
 
@@ -9,6 +10,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ..models import SequenceArray
+from .escape import targeted_columns
 from .kernels import tabu_walk
 
 
@@ -55,11 +57,6 @@ class NegacyclicTracker:
         """Return the exact matrix energy of the current sequences."""
         return (64 * self._sequences.shape[1]) * self._score
 
-    @property
-    def reduced_score(self) -> int:
-        """Return the current squared norm of the reduced residual."""
-        return self._score
-
     def flip_batch(self, start: int, stop: int) -> npt.NDArray[np.int64]:
         """Score the hypothetical flips in the half-open, sequence-major range."""
         deltas = self._deltas[start:stop]
@@ -86,6 +83,17 @@ class NegacyclicTracker:
         self._deltas[delta_rows, lags] = updated
         self._deltas[index] *= -1
         row[column] *= -1
+
+    def targeted_starts(self) -> Iterator[SequenceArray]:
+        """Yield isolated candidates with a targeted flip in each sequence."""
+        candidates = targeted_columns(self._deltas, self._residual, self._sequences.shape[1])
+        if candidates:
+            initial = self._sequences.copy()
+            for columns in candidates:
+                candidate = initial.copy()
+                for row, column in enumerate(columns):
+                    candidate[row, column] *= -1
+                yield candidate
 
     def tabu(
         self,

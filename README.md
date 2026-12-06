@@ -8,9 +8,9 @@ CPU-based research software for finding real Hadamard matrices in the negacyclic
 Goethals-Seidel family. The long-term target is order 668: four binary sequences
 of length `n = 167`.
 
-**This project has not found a matrix of order 668.** It provides a heuristic
-solver for smaller GS4 instances, exact Paley/Ito constructions, independent
-verification, and SQLite-backed experiments. A search can finish without a solution.
+**This project has not found a matrix of order 668.** It provides heuristic
+GS4 search, an exact Paley/Ito reference, independent verification, and
+SQLite-backed experiments. A search can finish without a solution.
 
 ## Quick start
 
@@ -37,9 +37,24 @@ a seeded heuristic search:
 python run.py --strategy gs4 --order 128 --candidate-budget 6000000 --seed 42 --no-output
 ```
 
-`--order` is the matrix order `4n`; `--sweep` takes sequence lengths `n`.
+`--order` takes the matrix order `4n`. Use `--sweep` with sequence lengths `n`,
+`--seeds` to repeat each length, and `--workers` for parallel runs.
 Omit `--no-output` to store runs in the local `data/hadamard.db` database.
-Numba compilation adds overhead to the first search in a process.
+
+### Installed CLI
+
+The installed module has the same commands as `run.py`. Use `--output` to save
+results from the installed module.
+
+```bash
+python -m hadamard --order 668 --seed 42 --candidate-budget 6000 --timings
+```
+
+Use `--trace-phases` for per-phase moves and evaluation counts. The
+search includes greedy scans, Tabu, random kicks and targeted quenches. Use
+`--no-targeted-escape` to skip quenches or `--escape-quench-budget` to cap each
+quench. Quenches use the selected search settings, so `--no-tabu` disables Tabu
+inside them as well.
 
 ## Documentation
 
@@ -50,9 +65,6 @@ Start at the [documentation index](docs/README.md):
 - [Constructions](docs/constructions.md): exact paths and their limits.
 - [Experiments](docs/experiments.md): persistence, analysis and reproducibility.
 - [Development](docs/development.md): installation, checks and contribution workflow.
-
-The recursive `construct` strategy has a known
-[budget accounting limitation](docs/constructions.md#recursive-budget-limitation).
 
 ## Contributing
 

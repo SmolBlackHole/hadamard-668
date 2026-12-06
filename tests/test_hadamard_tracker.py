@@ -1,9 +1,12 @@
 """Check the new tracker against independent GS4 matrix energies."""
 
+from itertools import product
+
 import numpy as np
 import pytest
 
 from hadamard.models import SequenceArray
+from hadamard.negacyclic_gs4.escape import targeted_columns
 from hadamard.negacyclic_gs4.tracker import NegacyclicTracker, _squared_residual_norm
 from src.builder import build_gs4
 
@@ -72,3 +75,51 @@ def test_reduced_residual_norm_can_exceed_int32() -> None:
     expected = sum(int(value) ** 2 for value in residual)
     assert expected > np.iinfo(np.int32).max
     assert _squared_residual_norm(residual) == expected
+
+
+def test_targeted_columns_spread_the_limit_over_feasible_lags_in_order() -> None:
+    n = 20
+    residual = np.asarray([1, 0, -1, 2], dtype=np.int32)
+    deltas = np.zeros((4 * n, residual.size), dtype=np.int8)
+    for row in range(4):
+        deltas[row * n : row * n + 6, 0] = -1
+        deltas[row * n + 10 : row * n + 16, 2] = 1
+    first_lag = list(product(range(5), repeat=4))
+    second_lag = list(product(range(10, 15), repeat=4))
+
+    candidates = targeted_columns(deltas, residual, n)
+
+    assert candidates == first_lag[::2] + [second_lag[index * 624 // 311] for index in range(312)]
+    assert len(set(candidates)) == 625
+
+
+def test_targeted_columns_backfill_duplicate_lag_proposals() -> None:
+    n = 8
+    residual = np.ones(2, dtype=np.int32)
+    deltas = np.zeros((4 * n, residual.size), dtype=np.int8)
+    for row in range(4):
+        deltas[row * n : row * n + 5] = -1
+    all_candidates = list(product(range(5), repeat=4))
+
+    candidates = targeted_columns(deltas, residual, n)
+
+    assert candidates[:313] == all_candidates[::2]
+    assert len(candidates) == 625
+    assert set(candidates) == set(all_candidates)
+
+
+def test_targeted_starts_keep_a_snapshot_and_yield_independent_arrays() -> None:
+    initial = _sequences(7, 107)
+    tracker = NegacyclicTracker(initial)
+    starts = tracker.targeted_starts()
+
+    first = next(starts)
+    np.testing.assert_array_equal(np.nonzero(first != initial), ((0, 1, 2, 3), (0, 5, 2, 1)))
+    np.testing.assert_array_equal(tracker.sequences, initial)
+
+    first[0, 0] *= -1
+    tracker.accept(0)
+    second = next(starts)
+    np.testing.assert_array_equal(np.nonzero(second != initial), ((0, 1, 2, 3), (0, 5, 3, 1)))
+    assert not np.shares_memory(first, second)
+    assert not np.shares_memory(tracker.sequences, second)

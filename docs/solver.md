@@ -2,12 +2,11 @@
 
 Parent: [Documentation index](README.md)
 
-The solver searches four binary sequences of length `n`. It does not parse CLI
-arguments, perform exact constructions, manage SQLite, or run the final matrix
-audit. It takes an initial state, a `CandidateBudget`, and a `SolverConfig`, then
-returns the best state found during the search.
-
-The objective function is derived in [Mathematics](mathematics.md).
+The production solver searches four binary sequences of length `n`.
+`hadamard.app.create_app` supplies the start generator, tracker factory,
+independent verifier, and optional observers. `Solver.solve()` takes a request
+with a fixed seed and candidate budget and returns the best observed state.
+The [mathematical model](mathematics.md) derives the exact energy.
 
 ## Contents
 
@@ -17,218 +16,135 @@ The objective function is derived in [Mathematics](mathematics.md).
   - [Configuration](#configuration)
   - [Tracker state](#tracker-state)
   - [Greedy phase](#greedy-phase)
-    - [Why the default is 9](#why-the-default-is-9)
   - [Tabu walk](#tabu-walk)
   - [Targeted escape](#targeted-escape)
   - [Random kick](#random-kick)
   - [Candidate budget](#candidate-budget)
   - [Pipeline and verification](#pipeline-and-verification)
   - [CLI examples](#cli-examples)
-  - [Module ownership](#module-ownership)
 
 ## State flow
 
 ```mermaid
 flowchart TD
-    Start["Initial state"] --> Build["Build tracker"]
-    Build --> Stop{"Q = 0 or budget exhausted?"}
+    Init["Build tracker from seeded start"] --> Stop{"Zero energy or budget used?"}
     Stop -->|yes| Done["Return best state"]
     Stop -->|no| Greedy["Greedy single-flip scan"]
-    Greedy --> GreedySolved{"Q = 0?"}
-    GreedySolved -->|yes| Done
-    GreedySolved -->|no| Gate{"Improved and Q > qwindow_high?"}
-    Gate -->|yes| Stop
-    Gate -->|no| Tabu["Tabu walk"]
-    Tabu --> Better{"Best walk state strictly better?"}
+    Greedy --> Improved{"Energy improved?"}
+    Improved -->|yes| Stop
+    Improved -->|no| Tabu["Tabu walk if enabled and affordable"]
+    Tabu --> Better{"Energy improved?"}
     Better -->|yes| Stop
-    Better -->|no| CanEscape{"Q > 0, budget left, and kick enabled?"}
-    CanEscape -->|no| Done
-    CanEscape -->|yes| Escape{"Trigger targeted escape now?"}
-    Escape -->|yes| Targeted["Four-bit starts with nested quench"]
-    Escape -->|no| Kick["Random two-bit kick"]
-    Targeted --> Stop
+    Better -->|no| Escape{"Escape enabled and budget remains?"}
+    Escape -->|no| Retry{"Can Tabu retry within budget?"}
+    Retry -->|yes| Stop
+    Retry -->|no| Done
+    Escape -->|yes| Target{"Targeted escape eligible?"}
+    Target -->|yes| Quench["Try targeted starts"]
+    Target -->|no| Kick["Apply random kick"]
+    Quench --> Stop
     Kick --> Stop
 ```
 
-Disabling tabu or kick skips the corresponding phase. The solver keeps the
-current state separate from the best state seen so far. It always returns the
-best state.
+An unaccepted Tabu excursion or an unsolved nested quench leaves the current
+state intact. The solver tracks the best state separately.
 
 ## Configuration
 
-`SolverConfig` has these defaults:
-
-| Option | Default | Meaning |
-| --- | --: | --- |
-| `kick` | `True` | Allow escape phases |
-| `tabu` | `True` | Enable the tabu walk |
-| `tabu_steps` | `400` | Maximum steps per walk |
-| `tabu_tenure` | `5.0` | Initial soft tabu penalty |
-| `tabu_decay` | `0.7` | Multiplicative penalty decay |
-| `tabu_noise` | `0.2` | Random contribution to the score |
-| `geo_weight` | `0.0` | Optional weighting of the delta norm |
-| `targeted_escape` | `True` | Allow one targeted escape per search |
-| `escape_quench_budget` | `10_000_000` | Budget per nested quench |
-| `qwindow_high` | `9` | Empirical threshold for handing off from greedy to escape |
-| `trace_phases` | `False` | Record detailed phase events |
-
-The CLI exposes every option except `qwindow_high` directly.
+| `run.py` option | Default | Meaning |
+| --- | --- | --- |
+| `--start-kind` | `random` | Start with independent random signs or cyclic shifts |
+| `--tabu-steps` | `400` | Maximum steps per Tabu walk |
+| `--tabu-tenure` | `5.0` | Initial soft Tabu penalty |
+| `--tabu-decay` | `0.7` | Multiplicative penalty decay |
+| `--tabu-noise` | `0.2` | Scale of the random score perturbation |
+| `--escape-quench-budget` | `10000000` | Evaluation limit per nested quench |
+| `--no-tabu` | Off | Disable Tabu throughout the search |
+| `--no-kick` | Off | Disable random and targeted escapes |
+| `--no-targeted-escape` | Off | Skip targeted quenches |
+| `--trace-phases` | Off | Store phase events in the run statistics |
 
 ## Tracker state
 
-`Tracker.build()` computes the following from the sequences:
-
-- the reduced residual `u`;
-- `Q = ||u||²` and `E = 64nQ`;
-- all `4n` single-flip deltas as `int8`;
-- the squared delta norms;
-- the geometry used for incremental cache updates.
-
-An accepted flip updates the same tracker state. Whenever the tabu walk reaches
-a new best state, it saves a complete snapshot of the sequences, `u`, `Q`, delta
-cache, and norms. An adopted snapshot must match a fresh tracker build exactly;
-regression tests cover this invariant.
+The negacyclic GS4 tracker owns the current sequences, the reduced residual
+`u`, its squared norm `Q`, and the energy `E = 64nQ`. It caches each of the
+`4n` single-flip deltas as `int8` along with its squared norm and update
+geometry. Each accepted flip updates the affected cache entries.
 
 ## Greedy phase
 
-The greedy scan visits flips in sequence-major order. It evaluates contiguous
-batches of at most 64 single flips.
-
-With `geo_weight = 0`, the solver accepts the first improving flip in the first
-successful batch. It does not search globally for the best single flip. With
-positive geometry weighting, it chooses the lowest weighted score within the
-first successful batch.
-
-After an improving greedy step at `Q > qwindow_high`, another greedy scan
-begins. At `Q <= qwindow_high`, the solver resets the success flag. With the
-default configuration, this leads directly to tabu; without tabu, the kick
-path may follow instead. A local minimum leads to the escape phases regardless
-of the threshold. The tabu walk itself is not restricted to states below the
-threshold.
-
-### Why the default is 9
-
-`9` is an empirical tuning value, not a mathematical bound. The exact statement
-is narrower: a single flip that immediately solves a state has delta `d = -u`,
-so the state before that flip satisfies `Q = ||d||²`.
-
-The historical tuning scripts and raw measurements are no longer available in
-the repository, so they do not provide reproducible evidence for the default.
-The threshold limits neither the state space nor the reachability of a
-solution. Changing it requires a new paired ablation under the current
-[candidate-budget contract](experiments.md#candidate-evaluations).
+The solver evaluates flips in sequence-major order, in batches of at most 64.
+It accepts the first improving flip in the first successful batch. An
+improvement leads to another scan. A scan without an improvement passes
+control to the available escape phases.
 
 ## Tabu walk
 
-Each tabu step evaluates all `4n` single flips. For candidate `i`, the Numba
-kernel uses the score
+Each Tabu step evaluates all `4n` flips. The compiled kernel ranks candidate
+`i` with
 
 ```math
 Q_i'\left(1+\mathrm{tabu}_i+\mathrm{noise}_i\right).
 ```
 
-Tabu is a soft multiplicative penalty, not a hard prohibition. The walk can
-move downhill, sideways, or uphill. It tracks the best exact state visited,
-but adopts that state after the walk only if it strictly improves on the
-walk's starting state.
-
-`tabu_moves` counts steps actually taken during the walk. They remain in the
-statistics even when the entire walk is later discarded.
+The walk explores an isolated tracker snapshot, including sideways and uphill
+steps. The outer tracker adopts the best visited state if it strictly improves
+on the starting energy. The statistics include every executed Tabu step.
+Kernel preparation occurs before the search timer when the budget can fund a
+step.
 
 ## Targeted escape
 
-Targeted escape runs at most once per search. It requires the solver to reach
-its lowest `Q` so far for a second time without further progress.
+The solver can try targeted escape once per run after repeatedly reaching the
+same lowest stalled energy. For each violated lag `k`, the tracker considers
+up to five flips per sequence with `d[s,c,k] = -u[k]`. It combines one flip per
+sequence and spreads up to 625 starts across the eligible lags. The solver
+quenches each selected start with a fresh tracker and the remaining budget.
 
-For each violated lag `k`, the solver finds at most five flips per sequence
-satisfying
-
-```math
-d_{s,c,k}=-u_k.
-```
-
-It combines one flip from each of the four sequences and distributes at most
-625 four-bit candidates across the available lags. Each candidate starts its
-own nested search.
-
-This is not a local repair. Because the four flips affect different sequences,
-the selected lag initially becomes
-
-```math
-u'_k=u_k-4u_k=-3u_k.
-```
-
-The proposal deliberately worsens this residual component. The subsequent
-quench is intended to reach a different basin of attraction.
-
-An unsolved quench does not replace the main search's current state. A better
-state found within it can only update the global best state. The nested solver
-uses `SolverConfig(targeted_escape=False)`; it does not inherit the other
-configuration values from the outer search.
+Quenches inherit the selected search settings and skip recursive targeting.
+A better result can update the global best. An unsolved quench leaves the
+outer tracker intact.
 
 ## Random kick
 
-When targeted escape is not triggered, the solver chooses two distinct
-sequences and a random column in each, then flips both bits. It accepts the
-new state even if its energy is higher, then resumes greedy descent.
+The random escape flips one column in each of two distinct sequences and
+resumes greedy descent from the resulting state.
 
 ## Candidate budget
 
-`candidate_budget` counts logical candidate evaluations. These units are
-comparable within the same solver revision, but are not CPU cycles or
-interchangeable with candidate counts from other implementations.
-
-| Work | Cost |
+| Work | Evaluations |
 | --- | --: |
-| Computed greedy single-flip score | 1 |
-| One tabu step | `4n` |
+| One greedy single-flip score | 1 |
+| One Tabu step | `4n` |
 | One random kick | 1 |
-| One four-bit targeted candidate | 1 |
-| Nested quench | Its own candidate evaluations |
-| Tracker build and initial state | 0 |
+| One targeted start | 1 |
+| Nested quench | All of its candidate evaluations |
+| Tracker construction | 0 |
 
-A greedy batch may cost up to 64 units even though the solver accepts only one
-flip from it. `CandidateBudget.take()` limits each step to the remaining
-budget. Search ends at `Q = 0` or when no budget remains.
+An accepted flip costs the entire batch that found it. Each quench charges
+its proposed start and evaluated candidates to the same parent budget.
+Search can also stop at a local minimum when the remaining budget and
+settings offer no escape.
 
 ## Pipeline and verification
 
-`src/pipeline.py` connects construction, search, and acceptance:
+`hadamard.workflow.execute` composes the production GS4 search for each
+seed or verifies an exact Paley/Ito construction directly. A zero-energy
+search result passes `verify_candidate()` before acceptance. The verifier
+checks the residual equations, builds the full matrix, and audits row
+orthogonality independently.
 
-1. An exact strategy is constructed and verified directly.
-2. Otherwise, `src/generator.py` produces a random or cyclic initial state.
-3. `src/solver.py` returns the best state found.
-4. Only at `Q = 0` does `verify_candidate()` check the residual equations,
-   construct the full matrix, and run the independent row audit.
-5. `src/output.py` can then save every run in `runs`. Verified zero-energy
-   results are also deduplicated in `solutions`.
-
-An unsolved final state is a valid experiment result, but not a Hadamard matrix.
-See [Experiments and data](experiments.md) for persistence and audit contracts.
+`hadamard.storage` can save each result in SQLite. Verified solutions also enter
+the deduplicated solution catalog. Both CLI launchers support SQLite output.
+See [Experiments and data](experiments.md) for the storage and audit contracts.
 
 ## CLI examples
 
-Run a single search:
-
 ```bash
-python run.py --strategy gs4 --order 128 --candidate-budget 6000000 --seed 42
-```
-
-Run a parallel sweep:
-
-```bash
+python run.py --strategy gs4 --order 668 --candidate-budget 6000 --seed 42 --no-output
 python run.py --sweep gs4 40 44 52 --seeds 100 --candidate-budget 6000000 --workers 12
+python -m hadamard --order 208 --candidate-budget 6000000 --timings --trace-phases
 ```
 
-Record phase events for later analysis:
-
-```bash
-python run.py --strategy gs4 --order 208 --candidate-budget 6000000 --trace-phases
-```
-
-Use `python run.py --help` for the complete CLI.
-
-## Module ownership
-
-See [Architecture: ownership](architecture.md#ownership) for module
-responsibilities and boundaries.
+The historical `src.solver` path remains available to the reference scripts.
+See [Architecture](architecture.md) for the module boundaries.

@@ -22,11 +22,10 @@ found by search.
 
 ## Strategies
 
-| Strategy | Behavior |
+| `run.py` strategy | Behavior |
 | --- | --- |
 | `gs4` | Always uses heuristic search |
 | `paley-ng` | Direct Paley/Ito construction or an input error |
-| `construct` | Direct Paley/Ito construction, recursive doubling, or search |
 
 `--order` specifies the matrix order `4n`. In contrast, `--sweep` expects the
 sequence length `n`.
@@ -104,6 +103,9 @@ This turns a GS4 solution of length `n` into a GS4 solution of length `2n`.
 The tests specifically check the lift from `n = 52` to `n = 104`.
 
 ## The construct dispatcher
+
+`construct` is part of the historical `src.pipeline` workflow. The production
+CLI exposes direct search and the Paley/Ito reference.
 
 ```mermaid
 flowchart TD

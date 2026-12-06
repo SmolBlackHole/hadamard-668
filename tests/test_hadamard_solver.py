@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import numpy as np
 import numpy.typing as npt
@@ -24,10 +24,6 @@ class ScriptedTracker:
         self.accepted: list[int] = []
         self._move_energies = move_energies
         self._improving_index = improving_index
-
-    @property
-    def reduced_score(self) -> int:
-        return self.energy
 
     def flip_batch(self, start: int, stop: int) -> npt.NDArray[np.int64]:
         energies = np.full(stop - start, self.energy, dtype=np.int64)
@@ -73,7 +69,7 @@ def test_greedy_charges_entire_batch_and_verifies_result() -> None:
     assert events[1].accepted_moves == 1
 
 
-def test_low_score_handoff_keeps_best_state_before_kick() -> None:
+def test_greedy_continues_after_improvement_and_keeps_best_state_before_kick() -> None:
     events: list[PhaseEvent] = []
     verified: list[SequenceArray] = []
 
@@ -88,17 +84,76 @@ def test_low_score_handoff_keeps_best_state_before_kick() -> None:
             observers=observers,
         )
 
-    request = SolveRequest(n=1, seed=11, candidate_budget=5)
+    request = SolveRequest(n=1, seed=11, candidate_budget=9)
     measured = make_solver((events.append,)).solve(request)
     quiet = make_solver().solve(request)
 
     assert measured.energy == quiet.energy == 5
-    assert measured.candidate_evals == quiet.candidate_evals == 5
+    assert measured.candidate_evals == quiet.candidate_evals == 9
     np.testing.assert_array_equal(measured.sequences, [[-1], [1], [1], [1]])
     np.testing.assert_array_equal(measured.sequences, quiet.sequences)
     assert not verified and not measured.verified
-    assert [event.phase for event in events] == [Phase.INITIALIZE, Phase.GREEDY, Phase.RANDOM_KICK]
+    assert [event.phase for event in events] == [
+        Phase.INITIALIZE,
+        Phase.GREEDY,
+        Phase.GREEDY,
+        Phase.RANDOM_KICK,
+    ]
     assert events[-1].energy_after == 12
+
+
+@pytest.mark.parametrize(
+    ("budget", "quench_cap", "expected_work", "expected_energy", "expected_starts"),
+    [(11, 3, 11, 4, 1), (17, 3, 14, 0, 2), (25, 12, 23, 0, 2)],
+)
+def test_targeted_quenches_share_budget_and_report_one_phase(
+    budget: int, quench_cap: int, expected_work: int, expected_energy: int, expected_starts: int
+) -> None:
+    events: list[PhaseEvent] = []
+    verified: list[SequenceArray] = []
+    trackers: list[ScriptedTracker] = []
+    generated: list[SequenceArray] = []
+
+    def make_tracker(initial: SequenceArray) -> ScriptedTracker:
+        energy = (9_000, 4, 0)[len(trackers)]
+        tracker = ScriptedTracker(initial, (energy,) * 4)
+        tracker.energy = energy
+        trackers.append(tracker)
+        return tracker
+
+    def propose(_tracker: ScriptedTracker) -> Iterator[SequenceArray]:
+        for rows in range(1, 4):
+            start = np.ones((4, 1), dtype=np.int8)
+            start[:rows] = -1
+            generated.append(start)
+            yield start
+
+    solver = Solver(
+        tracker_factory=make_tracker,
+        initial_state=all_positive,
+        verify=verified.append,
+        config=SearchConfig(tabu_steps=0, escape_quench_budget=quench_cap),
+        observers=(events.append,),
+        targeted_starts=propose,
+    )
+
+    result = solver.solve(SolveRequest(n=1, seed=11, candidate_budget=budget))
+
+    assert result.candidate_evals == sum(event.evaluations for event in events) == expected_work
+    assert result.energy == expected_energy
+    assert len(generated) == expected_starts
+    assert len(trackers) == expected_starts + 1
+    assert trackers[0].energy == 9_000
+    np.testing.assert_array_equal(result.sequences, generated[-1])
+    (targeted,) = [event for event in events if event.phase is Phase.TARGETED]
+    assert targeted.evaluations == expected_work - 9
+    assert [event.phase for event in events[:-1]] == [
+        Phase.INITIALIZE,
+        Phase.GREEDY,
+        Phase.RANDOM_KICK,
+        Phase.GREEDY,
+    ]
+    assert len(verified) == int(expected_energy == 0)
 
 
 @pytest.mark.parametrize(("budget", "expected_work", "expected_steps"), [(7, 4, []), (12, 8, [2])])

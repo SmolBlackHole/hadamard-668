@@ -1,0 +1,53 @@
+# Hadamard-668 rewrite
+
+Start from `e10e77c`. Keep the production GS4 workflow in `src/hadamard` and
+preserve the exact constructions and existing SQLite format.
+
+## 1. Separate the worktree (complete)
+
+- [x] Back up the full tracked diff and the two untracked files under
+      `runs/before-rewrite-cleanup-20261206-195059`.
+- [x] Restore the reviewed original refactor paths. Retain the rewrite, its
+      tests and docs, and the empty-input guard in the shared verifier.
+- [x] Check the restored reference and the current rewrite independently.
+      The focused suite passed 42 tests and the documentation check passed.
+
+## 2. Finish the GS4 cutover (complete)
+
+- [x] Reuse the production CLI's seed and sweep planning, workers, and SQLite
+      output with the new solver. Keep a serial, no-output entry point and
+      version statistics emitted by the rewrite.
+- [x] Route the main GS4 entry point through the rewrite. Keep the explicit
+      Paley order-208 reference and project verification commands usable.
+      The former solver remains the comparison path for existing scripts.
+- [x] Check deterministic results, result order, independent validation, and
+      database round trips. Run the quality suite and build the package.
+      All 172 tests passed on Python 3.11 and 3.15. The built wheel passed
+      the serial 668 reference, Paley 208, and a two-worker SQLite sweep.
+
+## Reference runs
+
+- Order 668, seed 42, budget 6000, energy 15604480, 6000 evaluations. Sequence
+  SHA-256 `bb773147104133e2c29903c2011f0fbf46acb01ef718721dd14c0aa953d889a0`.
+- Order 172, seed 0, budget 1000000, energy 5504. The targeted phase accounts
+  for 236012 evaluations; the Q-window is disabled in this reference.
+
+## 3. Finish the package boundary (complete)
+
+- [x] Keep CLI parsing, workers, run records, and SQLite in `src/hadamard`.
+      `run.py` is the established launcher for the same CLI.
+- [x] Give the rewrite its own GS4 starts, exact construction, verifier, and
+      identity helpers. The production package imports no legacy `src` modules.
+- [x] Keep the existing SQLite schema and test mixed databases with records
+      written by the historical path. Restore the legacy source and tests
+      after saving their previous changes in
+      `runs/before-package-boundary-leur84c8/legacy-changes.patch`.
+- [x] Pass 187 tests on Python 3.11 and 3.15. Run the 668 reference, a two-worker
+      sweep, Paley 208 and the database audit with the wheel's `hadamard`
+      package extracted without the historical `src` package.
+
+## Research backlog
+
+Keep the independent bitmask audit, GF(2) parity repair, neighborhood design,
+and polar scoring out of the cutover. Use the existing solver as the reference
+when opening the research work.
