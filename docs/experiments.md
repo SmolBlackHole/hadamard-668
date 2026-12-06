@@ -131,6 +131,10 @@ matrix before accepting a solution.
 For new rows, the legacy `sha256` column mirrors `validation_hash`. The
 existing uniqueness constraint remains on `sha256`.
 
+The recorded GS4 start kind and solver configuration describe heuristic runs.
+New exact Paley/Ito runs leave `construction` and `solver_config_json` empty.
+The stored strategy identifies the exact construction.
+
 ```bash
 python run.py --check data/hadamard.db
 ```
@@ -234,6 +238,7 @@ The primary comparison metrics are:
 - median and p90, always reported alongside solve rate and total cost.
 
 Files under `runs/` are local experiment artifacts and are not versioned.
+If individual runs fail, the CLI saves completed runs and returns exit code 1.
 
 ## Comparing other solvers
 

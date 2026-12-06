@@ -7,6 +7,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ..models import SequenceArray
+from .state import validate_sequences
 
 FieldElement = tuple[int, int]
 
@@ -101,9 +102,7 @@ def _negacirculant_layout(n: int) -> tuple[npt.NDArray[np.int64], SequenceArray]
 
 def build_gs4(sequences: SequenceArray) -> SequenceArray:
     """Assemble a 4n-by-4n Goethals-Seidel matrix from four negacyclic rows."""
-    if sequences.ndim != 2 or sequences.shape[0] != 4:
-        raise ValueError("GS4 requires an array with shape (4, n)")
-
+    validate_sequences(sequences)
     columns, signs = _negacirculant_layout(sequences.shape[1])
     a, b, c, d = (signs * sequence[columns] for sequence in sequences)
     br, cr, dr = b[:, ::-1], c[:, ::-1], d[:, ::-1]

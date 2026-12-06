@@ -16,15 +16,18 @@ import pytest
 from hadamard.models import SearchConfig, SolveRequest, SolveResult
 from hadamard.monitoring import RunMetrics
 from hadamard.storage import audit_database, migrate_database, save_runs
-from hadamard.workflow import RunRecord, RunTask, Strategy
+from hadamard.workflow import RunRecord, RunTask, SearchOptions, Strategy, execute
 
 
 def _record(seed: int, sign: int = 1) -> RunRecord:
     request = SolveRequest(n=1, seed=seed, candidate_budget=17)
-    task = RunTask(Strategy.GS4, request, SearchConfig(tabu_steps=5))
     sequences = np.full((4, 1), sign, dtype=np.int8)
-    result = SolveResult(request, sequences, 0, 5, 1.23456, True)
-    return RunRecord(task, result, RunMetrics(greedy_moves=3, greedy_candidate_evals=5))
+    result = SolveResult.from_sequences(request, sequences, 0, 5, 1.23456, True)
+    return RunRecord(
+        result,
+        SearchOptions(config=SearchConfig(tabu_steps=5)),
+        RunMetrics(greedy_moves=3, greedy_candidate_evals=5),
+    )
 
 
 def _create_pre_identity_archive(path: Path) -> None:
@@ -99,7 +102,7 @@ def test_migrate_pre_identity_database_and_append_new_runs(tmp_path: Path) -> No
     assert same["candidate_evals"] == 5
     assert same["elapsed_s"] == 1.235
     assert same["construction"] == "random"
-    assert loads(same["solver_config_json"]) == asdict(first.task.config)
+    assert loads(same["solver_config_json"]) == asdict(SearchConfig(tabu_steps=5))
     assert loads(same["stats_json"]) == first.metrics.to_dict()
     assert same["solved"] and same["valid"]
     assert same["seqs_b64"] == archived["seqs_b64"]
@@ -113,6 +116,21 @@ def test_migrate_pre_identity_database_and_append_new_runs(tmp_path: Path) -> No
     report = audit_database(path)
     assert report.ok
     assert (report.checked, report.valid, report.quarantined) == (6, 5, 1)
+
+
+def test_paley_records_use_the_result_request_without_search_options(tmp_path: Path) -> None:
+    path = tmp_path / "runs.db"
+    request = SolveRequest(n=4, seed=42, candidate_budget=17)
+    save_runs(path, [execute(RunTask(request, Strategy.PALEY_NG))])
+    expected = ("paley-ng", request.n, request.seed, request.candidate_budget, None, None)
+
+    with closing(sqlite3.connect(path)) as connection:
+        for table in ("runs", "solutions"):
+            (row,) = connection.execute(
+                "SELECT strategy, n, seed, candidate_budget, construction, solver_config_json "
+                f"FROM {table}"
+            ).fetchall()
+            assert row == expected
 
 
 def test_audit_reports_malformed_rows_and_known_quarantine(tmp_path: Path) -> None:

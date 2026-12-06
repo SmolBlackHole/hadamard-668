@@ -6,7 +6,7 @@ from re import escape
 import numpy as np
 import pytest
 
-from hadamard.negacyclic_gs4.construction import paley_ng_sequences
+from hadamard.negacyclic_gs4.construction import build_gs4, paley_ng_sequences
 from hadamard.negacyclic_gs4.identity import identify_state
 from hadamard.negacyclic_gs4.starts import StartKind, initial_sequences
 from hadamard.negacyclic_gs4.verification import InvalidMatrix, independent_audit, verify_candidate
@@ -63,9 +63,12 @@ def test_independent_audit_rejects_invalid_matrices(rows: list[list[int]], messa
         independent_audit(rows)
 
 
-def test_candidate_rejects_empty_sequences() -> None:
-    with pytest.raises(InvalidMatrix, match="n > 0"):
-        verify_candidate(np.empty((4, 0), dtype=np.int8))
+def test_candidate_and_builder_reject_empty_sequences() -> None:
+    empty = np.empty((4, 0), dtype=np.int8)
+    with pytest.raises(InvalidMatrix, match="positive n"):
+        verify_candidate(empty)
+    with pytest.raises(ValueError, match="positive n"):
+        build_gs4(empty)
 
 
 @pytest.mark.parametrize("n", [1, 7, 8, 9, 167])

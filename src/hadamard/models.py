@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from math import isfinite
+from typing import Self
 
 import numpy as np
 import numpy.typing as npt
@@ -56,14 +57,43 @@ class SearchConfig:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SolveResult:
-    """Own the best sequence array and account for completed search work."""
+    """Own an immutable snapshot of the best state and its search work."""
 
     request: SolveRequest
-    sequences: SequenceArray
+    sequence_bytes: bytes = field(repr=False)
+    _sequence_shape: tuple[int, ...] = field(repr=False)
     energy: int
     candidate_evals: int
     elapsed_seconds: float
     verified: bool
+
+    @classmethod
+    def from_sequences(
+        cls,
+        request: SolveRequest,
+        sequences: SequenceArray,
+        energy: int,
+        candidate_evals: int,
+        elapsed_seconds: float,
+        verified: bool,
+    ) -> Self:
+        """Capture the sequences by value so verification travels with their bytes."""
+        if sequences.dtype != np.int8:
+            raise ValueError("solution sequences must have dtype int8")
+        return cls(
+            request=request,
+            sequence_bytes=sequences.tobytes(),
+            _sequence_shape=sequences.shape,
+            energy=energy,
+            candidate_evals=candidate_evals,
+            elapsed_seconds=elapsed_seconds,
+            verified=verified,
+        )
+
+    @property
+    def sequences(self) -> SequenceArray:
+        """Return a read-only NumPy view of the captured bytes."""
+        return np.frombuffer(self.sequence_bytes, dtype=np.int8).reshape(self._sequence_shape)
 
     @property
     def solved(self) -> bool:

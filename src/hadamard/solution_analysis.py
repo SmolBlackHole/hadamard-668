@@ -17,7 +17,7 @@ from .models import SequenceArray
 from .negacyclic_gs4.construction import paley_ng_sequences, supports_paley_ng
 from .negacyclic_gs4.identity import identify_state, quick_orbit_size
 from .negacyclic_gs4.tracker import NegacyclicTracker
-from .storage import load_valid_solutions, store_solution_features
+from .storage import SolutionMetadata, load_valid_solutions, store_solution_features
 
 FEATURE_VERSION = "gs4-solution-features-v1"
 
@@ -43,16 +43,9 @@ class SolutionFeatures(TypedDict):
     paley_orbit: bool
 
 
-class CatalogEntry(TypedDict):
+class CatalogEntry(SolutionMetadata):
     """Solution metadata and features published in the catalog."""
 
-    id: int
-    strategy: str
-    n: int
-    seed: int
-    validation_hash: str
-    orbit_hash: str
-    seqs_b64: str
     features: SolutionFeatures
 
 
@@ -142,7 +135,12 @@ def _summarize(entries: list[CatalogEntry]) -> CatalogSummary:
 
 
 def analyze_solution_database(db_path: Path, output: Path) -> SolutionCatalog:
-    """Persist features for valid solutions and atomically replace the JSON snapshot."""
+    """Persist features for valid solutions and atomically replace the JSON snapshot.
+
+    Raises:
+        FileNotFoundError: If the input database is missing.
+        ValueError: If the catalog path would replace the input database.
+    """
     if output.resolve() == db_path.resolve():
         raise ValueError("catalog output must differ from the database path")
 
@@ -151,19 +149,10 @@ def analyze_solution_database(db_path: Path, output: Path) -> SolutionCatalog:
     stored: list[tuple[int, Mapping[str, object]]] = []
     for record in load_valid_solutions(db_path):
         features = solution_features(record.sequences)
-        entry: CatalogEntry = {
-            "id": record.id,
-            "strategy": record.strategy,
-            "n": record.n,
-            "seed": record.seed,
-            "validation_hash": record.validation_hash,
-            "orbit_hash": record.orbit_hash,
-            "seqs_b64": record.seqs_b64,
-            "features": features,
-        }
+        entry: CatalogEntry = {**record.metadata, "features": features}
         entries.append(entry)
-        by_length[record.n].append(entry)
-        stored.append((record.id, features))
+        by_length[entry["n"]].append(entry)
+        stored.append((entry["id"], features))
     store_solution_features(db_path, FEATURE_VERSION, stored)
 
     payload: SolutionCatalog = {

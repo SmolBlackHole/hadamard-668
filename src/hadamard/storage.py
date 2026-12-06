@@ -13,17 +13,14 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TypedDict, cast
 
 import numpy as np
 
 from .models import SequenceArray
 from .negacyclic_gs4.identity import StateIdentity, identify_state
 from .negacyclic_gs4.verification import InvalidMatrix, verify_gs4_sequences
-
-if TYPE_CHECKING:
-    from .workflow import RunRecord
-
+from .workflow import RunRecord, SearchOptions, strategy_for
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -128,9 +125,8 @@ class AuditReport:
         )
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class StoredSolution:
-    """A verified state and its persisted catalog metadata."""
+class SolutionMetadata(TypedDict):
+    """Persisted solution fields exported with the feature catalog."""
 
     id: int
     strategy: str
@@ -139,6 +135,13 @@ class StoredSolution:
     validation_hash: str
     orbit_hash: str
     seqs_b64: str
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class StoredSolution:
+    """A verified state and its persisted catalog metadata."""
+
+    metadata: SolutionMetadata
     sequences: SequenceArray
 
 
@@ -196,23 +199,26 @@ def _code_revision() -> str | None:
 
 
 def _save_record(connection: sqlite3.Connection, record: RunRecord, revision: str | None) -> None:
-    task, result = record.task, record.result
+    result, method = record.result, record.method
+    request = result.request
     identity = identify_state(result.sequences)
-    raw = result.sequences.astype(np.int8, copy=False).tobytes()
+    search = method if isinstance(method, SearchOptions) else None
     values = {
-        "strategy": task.strategy.value,
-        "n": task.request.n,
-        "seed": task.request.seed,
+        "strategy": strategy_for(method).value,
+        "n": request.n,
+        "seed": request.seed,
         "sha256": identity.validation_hash,
-        "seqs_b64": b64encode(raw).decode("ascii"),
+        "seqs_b64": b64encode(result.sequence_bytes).decode("ascii"),
         "energy": result.energy,
         "solver_e": result.energy,
         "elapsed_s": round(result.elapsed_seconds, 3),
         "iterations": 0,
         "candidate_evals": result.candidate_evals,
-        "candidate_budget": task.request.candidate_budget,
-        "construction": task.start_kind.value,
-        "solver_config_json": json.dumps(asdict(task.config), sort_keys=True),
+        "candidate_budget": request.candidate_budget,
+        "construction": search.start_kind.value if search is not None else None,
+        "solver_config_json": (
+            json.dumps(asdict(search.config), sort_keys=True) if search is not None else None
+        ),
         "code_revision": revision,
         "class_hash": identity.orbit_hash,
         "validation_hash": identity.validation_hash,
@@ -363,18 +369,12 @@ def migrate_database(path: Path) -> AuditReport:
 
 def load_valid_solutions(db_path: Path) -> list[StoredSolution]:
     """Load the catalog's verified rows through a read-only connection."""
-    if not db_path.exists():
-        return []
+    if not db_path.is_file():
+        raise FileNotFoundError(f"database does not exist: {db_path}")
     with closing(_read_only(db_path)) as connection:
         return [
             StoredSolution(
-                id=row["id"],
-                strategy=row["strategy"],
-                n=row["n"],
-                seed=row["seed"],
-                validation_hash=row["validation_hash"],
-                orbit_hash=row["orbit_hash"],
-                seqs_b64=row["seqs_b64"],
+                metadata=cast(SolutionMetadata, dict(row)),
                 sequences=np.frombuffer(b64decode(row["seqs_b64"]), dtype=np.int8)
                 .reshape(4, row["n"])
                 .copy(),

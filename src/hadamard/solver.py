@@ -109,7 +109,7 @@ class Solver(Generic[TrackerT]):
         verified = outcome.energy == 0
         if verified:
             self._verify(outcome.sequences)
-        return SolveResult(
+        return SolveResult.from_sequences(
             request=request,
             sequences=outcome.sequences,
             energy=outcome.energy,

@@ -12,16 +12,17 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Self
 
 import numpy as np
 import pytest
 
 from hadamard import cli
-from hadamard.models import SearchConfig, SolveRequest, SolveResult
+from hadamard.models import SolveRequest, SolveResult
 from hadamard.monitoring import RunMetrics
 from hadamard.negacyclic_gs4.starts import StartKind
-from hadamard.workflow import RunRecord, RunTask, Strategy, execute
+from hadamard.workflow import RunRecord, RunTask, SearchOptions, Strategy, execute
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -52,13 +53,13 @@ def test_format_time() -> None:
 
 
 def test_execute_single_smoke() -> None:
-    run = execute(RunTask(Strategy.GS4, SolveRequest(5, 42, 200_000), SearchConfig()))
+    run = execute(RunTask(SolveRequest(5, 42, 200_000), SearchOptions()))
     assert run.result.solved
     assert run.metrics.to_dict()["stats_schema_version"] == 3
 
 
 def test_execute_single_paley_ng_smoke() -> None:
-    run = execute(RunTask(Strategy.PALEY_NG, SolveRequest(52, 42, 1), SearchConfig()))
+    run = execute(RunTask(SolveRequest(52, 42, 1), Strategy.PALEY_NG))
     assert run.result.solved
     assert run.result.sequences.shape == (4, 52)
 
@@ -101,6 +102,54 @@ def test_parallel_sweep_persists_rewrite_results_and_audits_them(tmp_path: Path)
         assert sum(event["evaluations"] for event in stats["phase_events"]) == evaluations
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_sweep_reports_partial_failure_and_audits_saved_successes(
+    tmp_path: Path, workers: int
+) -> None:
+    db = tmp_path / "partial.db"
+    result = _run_cli(
+        "--sweep",
+        "paley-ng",
+        "2",
+        "3",
+        "--seeds",
+        "1",
+        "--workers",
+        str(workers),
+        "--start-kind",
+        "cyclic",
+        "--output",
+        str(db),
+    )
+
+    assert result.returncode == 1, result.stderr
+    assert "n=3 seed=42 FAILED:" in result.stdout
+    assert "1/2 runs failed." in result.stdout
+    assert "DB audit: 2/2 valid" in result.stdout
+    assert "start=" not in result.stdout
+    with closing(sqlite3.connect(db)) as connection:
+        rows = connection.execute(
+            "SELECT n, seed, solved, construction, solver_config_json FROM runs"
+        ).fetchall()
+    assert rows == [(2, 42, 1, None, None)]
+
+
+def test_windows_worker_limit_uses_the_effective_worker_count(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    flags = ["--strategy", "paley-ng", "--order", "8", "--workers", "62", "--no-output"]
+
+    assert cli.main(flags) == 0
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as error:
+        cli.main([*flags, "--runs", "62"])
+
+    assert error.value.code == 2
+    assert "Windows supports at most 61 worker processes" in capsys.readouterr().err
+
+
 def test_parallel_progress_is_compact_and_preserves_result_order(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -129,7 +178,7 @@ def test_parallel_progress_is_compact_and_preserves_result_order(
         if request.seed == 2:
             raise RuntimeError("boom")
         energy = 0 if request.seed == 1 else 64 * request.n
-        result = SolveResult(
+        result = SolveResult.from_sequences(
             request=request,
             sequences=np.ones((4, request.n), dtype=np.int8),
             energy=energy,
@@ -137,7 +186,7 @@ def test_parallel_progress_is_compact_and_preserves_result_order(
             elapsed_seconds=1.0,
             verified=energy == 0,
         )
-        return RunRecord(task, result, RunMetrics())
+        return RunRecord(result, task.method, RunMetrics())
 
     def reverse_futures(
         futures: Iterable[Future[RunRecord]],
@@ -149,14 +198,13 @@ def test_parallel_progress_is_compact_and_preserves_result_order(
     monkeypatch.setattr(cli, "as_completed", reverse_futures)
     monkeypatch.setattr(cli, "execute", fake_execute)
     monkeypatch.setattr(cli.time, "perf_counter", lambda: next(times))
-    tasks = [
-        RunTask(Strategy.GS4, SolveRequest(5, seed, 100), SearchConfig()) for seed in (1, 2, 3)
-    ]
+    tasks = [RunTask(SolveRequest(5, seed, 100), SearchOptions()) for seed in (1, 2, 3)]
 
     results = cli._execute_all(tasks, workers=2)
     output = capsys.readouterr().out
 
-    assert [record.result.request.seed for record in results] == [1, 3]
+    assert [record.result.request.seed for record in results.records] == [1, 3]
+    assert results.failed == 1
     assert "[3/3] solved=1 failed=1 best_e=0" in output
     assert "seed=2 FAILED: boom" in output
 

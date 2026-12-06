@@ -57,6 +57,18 @@ preserve the exact constructions and existing SQLite format.
       tests on Python 3.11 and 3.15. Run the fixed 668 reference, a two-worker
       sweep, Paley 208, migration, catalog export, and audit outside the checkout.
 
+## 5. Clarify run and state ownership (complete)
+
+- [x] Keep one request per run record, capture immutable result snapshots, and
+      use a shared GS4 input check at the representation boundary.
+- [x] Give search options to GS4 tasks, use one run metrics collector, and make
+      partial failures visible in the CLI exit status.
+- [x] Keep SQLite and catalog formats readable. Share catalog metadata and
+      reject missing input before publishing a catalog.
+- [x] Pass 88 tests on Python 3.11 and 3.15. Check the order-68 and order-668
+      reference hashes, historical SQLite fixtures, and partial worker failures
+      in the built CLI.
+
 ## Research backlog
 
 Keep the independent bitmask audit, GF(2) parity repair, neighborhood design,

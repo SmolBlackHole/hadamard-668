@@ -4,14 +4,27 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sys
 import time
 from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
+from typing import assert_never
 
 from .models import SearchConfig, SolveRequest
 from .negacyclic_gs4.starts import StartKind
 from .storage import audit_database, save_runs
-from .workflow import RunRecord, RunTask, Strategy, execute
+from .workflow import RunMethod, RunRecord, RunTask, SearchOptions, Strategy, execute, strategy_for
+
+_WINDOWS_MAX_WORKERS = 61
+
+
+@dataclass(slots=True)
+class _BatchResult:
+    """Keep ordered completed runs and the number of failed attempts."""
+
+    records: list[RunRecord]
+    failed: int
 
 
 def _format_time(seconds: float) -> str:
@@ -63,13 +76,15 @@ def _print_run_plan(tasks: list[RunTask], workers: int, output: Path | None) -> 
     order_label = ",".join(str(4 * n) for n in ns)
     seed_label = str(seeds[0]) if len(seeds) == 1 else f"{seeds[0]}..{seeds[-1]}"
     print(
-        f"Search: strategy={first.strategy} n={n_label} order={order_label} "
+        f"Search: strategy={strategy_for(first.method)} n={n_label} order={order_label} "
         f"runs={len(tasks)} seeds={seed_label}"
     )
-    print(
-        f"  budget={first.request.candidate_budget:,} candidate evaluations/run "
-        f"workers={workers} start={first.start_kind} output={output or 'disabled'}"
-    )
+    budget = ""
+    start = ""
+    if isinstance(first.method, SearchOptions):
+        budget = f"budget={first.request.candidate_budget:,} candidate evaluations/run "
+        start = f" start={first.method.start_kind}"
+    print(f"  {budget}workers={workers}{start} output={output or 'disabled'}")
 
 
 def _print_result(record: RunRecord, *, timings: bool) -> None:
@@ -77,7 +92,7 @@ def _print_result(record: RunRecord, *, timings: bool) -> None:
     request = result.request
     outcome = "solved" if result.solved else "unsolved"
     print(
-        f"{record.task.strategy} order={4 * request.n} seed={request.seed} {outcome} "
+        f"{strategy_for(record.method)} order={4 * request.n} seed={request.seed} {outcome} "
         f"energy={result.energy} evaluations={result.candidate_evals}/{request.candidate_budget} "
         f"elapsed={result.elapsed_seconds:.3f}s  {record.metrics.display()}"
     )
@@ -85,7 +100,7 @@ def _print_result(record: RunRecord, *, timings: bool) -> None:
         print("Phase timings")
         for phase, seconds in record.metrics.timings.items():
             print(f"  {phase:<12} {seconds:.6f}s")
-    if record.task.trace_phases:
+    if record.metrics.trace_phases:
         print("Phase trace")
         for event in record.metrics.events:
             print(
@@ -99,7 +114,7 @@ def _ignore_sigint() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
-def _execute_parallel(tasks: list[RunTask], workers: int) -> list[RunRecord]:
+def _execute_parallel(tasks: list[RunTask], workers: int) -> _BatchResult:
     total = len(tasks)
     ordered: list[RunRecord | None] = [None] * total
     failures: list[tuple[int, Exception]] = []
@@ -107,7 +122,7 @@ def _execute_parallel(tasks: list[RunTask], workers: int) -> list[RunRecord]:
     best_energy: int | None = None
     progress = _Progress(unit="runs")
     indexes: dict[Future[RunRecord], int] = {}
-    with ProcessPoolExecutor(max_workers=min(workers, total), initializer=_ignore_sigint) as pool:
+    with ProcessPoolExecutor(max_workers=workers, initializer=_ignore_sigint) as pool:
         try:
             for index, task in enumerate(tasks):
                 indexes[pool.submit(execute, task)] = index
@@ -137,16 +152,16 @@ def _execute_parallel(tasks: list[RunTask], workers: int) -> list[RunRecord]:
     for index, error in failures:
         request = tasks[index].request
         print(f"n={request.n} seed={request.seed} FAILED: {error}")
-    return [record for record in ordered if record is not None]
+    return _BatchResult([record for record in ordered if record is not None], len(failures))
 
 
-def _execute_all(tasks: list[RunTask], workers: int, *, timings: bool = False) -> list[RunRecord]:
+def _execute_all(tasks: list[RunTask], workers: int, *, timings: bool = False) -> _BatchResult:
     if workers > 1 and len(tasks) > 1:
-        records = _execute_parallel(tasks, workers)
-        for record in records:
-            if timings or record.task.trace_phases:
+        batch = _execute_parallel(tasks, workers)
+        for record in batch.records:
+            if timings or record.metrics.trace_phases:
                 _print_result(record, timings=timings)
-        return records
+        return batch
 
     records: list[RunRecord] = []
     for index, task in enumerate(tasks, 1):
@@ -159,7 +174,7 @@ def _execute_all(tasks: list[RunTask], workers: int, *, timings: bool = False) -
         else:
             records.append(record)
             _print_result(record, timings=timings)
-    return records
+    return _BatchResult(records, len(tasks) - len(records))
 
 
 def _print_summary(records: list[RunRecord]) -> None:
@@ -176,15 +191,6 @@ def _print_summary(records: list[RunRecord]) -> None:
 
 
 def _plan_runs(args: argparse.Namespace) -> list[RunTask]:
-    config = SearchConfig(
-        tabu_steps=0 if args.no_tabu else args.tabu_steps,
-        tabu_tenure=args.tabu_tenure,
-        tabu_decay=args.tabu_decay,
-        tabu_noise=args.tabu_noise,
-        targeted_escape=not args.no_targeted_escape,
-        escape_quench_budget=args.escape_quench_budget,
-        kick=not args.no_kick,
-    )
     if args.sweep:
         name, *lengths = args.sweep
         try:
@@ -201,12 +207,28 @@ def _plan_runs(args: argparse.Namespace) -> list[RunTask]:
             raise ValueError("order must be a positive multiple of 4")
         ns = [args.order // 4]
         runs_per_length = args.runs
+
+    method: RunMethod
+    if strategy is Strategy.GS4:
+        config = SearchConfig(
+            tabu_steps=0 if args.no_tabu else args.tabu_steps,
+            tabu_tenure=args.tabu_tenure,
+            tabu_decay=args.tabu_decay,
+            tabu_noise=args.tabu_noise,
+            targeted_escape=not args.no_targeted_escape,
+            escape_quench_budget=args.escape_quench_budget,
+            kick=not args.no_kick,
+        )
+        method = SearchOptions(config, StartKind(args.start_kind))
+    elif strategy is Strategy.PALEY_NG:
+        method = strategy
+    else:
+        assert_never(strategy)
+
     return [
         RunTask(
-            strategy=strategy,
             request=SolveRequest(n, args.seed + offset, args.candidate_budget),
-            config=config,
-            start_kind=StartKind(args.start_kind),
+            method=method,
             trace_phases=args.trace_phases,
         )
         for n in ns
@@ -266,16 +288,23 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
         except ValueError as error:
             parser.error(str(error))
 
+        workers = min(args.workers, len(tasks))
+        if sys.platform == "win32" and workers > _WINDOWS_MAX_WORKERS:
+            parser.error(f"Windows supports at most {_WINDOWS_MAX_WORKERS} worker processes")
         output: Path | None = None if args.no_output else args.output
-        batch = len(tasks) > 1
-        if batch or output is not None:
-            _print_run_plan(tasks, args.workers, output)
-        records = _execute_all(tasks, args.workers, timings=args.timings)
+        is_batch = len(tasks) > 1
+        if is_batch or output is not None:
+            _print_run_plan(tasks, workers, output)
+        batch = _execute_all(tasks, workers, timings=args.timings)
+        records = batch.records
+        if batch.failed:
+            print(f"{batch.failed}/{len(tasks)} runs failed.")
         if not records:
             print("No run completed successfully.")
             return 1
-        if batch:
+        if is_batch:
             _print_summary(records)
+        status = int(batch.failed > 0)
         if output is not None:
             noun = "run" if len(records) == 1 else "runs"
             print(f"Saving {len(records)} {noun} to {output}...", flush=True)
@@ -284,8 +313,8 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
                 if args.no_verify:
                     print("Database audit skipped (--no-verify).")
                 else:
-                    return _audit(output, after_sweep=True)
-        return 0
+                    status = max(status, _audit(output, after_sweep=True))
+        return status
     except KeyboardInterrupt:
         print("\nInterrupted; pending work stopped.")
         return 130

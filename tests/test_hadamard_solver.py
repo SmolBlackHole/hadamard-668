@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from pickle import dumps, loads
 
 import numpy as np
 import numpy.typing as npt
 import pytest
 
-from hadamard.models import Phase, PhaseEvent, SearchConfig, SequenceArray, SolveRequest
+from hadamard.models import (
+    Phase,
+    PhaseEvent,
+    SearchConfig,
+    SequenceArray,
+    SolveRequest,
+    SolveResult,
+)
 from hadamard.solver import Solver
 
 
@@ -42,6 +50,28 @@ class ScriptedTracker:
 
 def all_positive(n: int, _rng: np.random.Generator) -> SequenceArray:
     return np.ones((4, n), dtype=np.int8)
+
+
+def test_solution_snapshot_is_owned_and_read_only_after_worker_pickle() -> None:
+    request = SolveRequest(n=2, seed=3, candidate_budget=70)
+    sequences = np.ones((4, 2), dtype=np.int8)
+    sequences[1, 0] = -1
+    expected = sequences[:, ::-1].copy()
+    result = SolveResult.from_sequences(request, sequences[:, ::-1], 0, 0, 0.1, True)
+
+    sequences[1, 0] = 1
+    restored = loads(dumps(result))
+    assert isinstance(restored, SolveResult)
+    np.testing.assert_array_equal(result.sequences, expected)
+    np.testing.assert_array_equal(restored.sequences, expected)
+    assert restored.solved and restored.sequence_bytes == expected.tobytes()
+
+    view = restored.sequences
+    with pytest.raises(ValueError, match="read-only"):
+        view[1, 1] = 1
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        view.setflags(write=True)
+    assert restored.sequences is not view
 
 
 def test_greedy_charges_entire_batch_and_verifies_result() -> None:

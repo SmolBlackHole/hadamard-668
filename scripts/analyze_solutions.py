@@ -23,11 +23,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--database", type=Path, default=Path("data/hadamard.db"))
     parser.add_argument("--output", type=Path, default=Path("runs/solution-catalog.json"))
     args = parser.parse_args(argv)
-    if not args.database.is_file():
-        parser.error(f"database does not exist: {args.database}")
     try:
         result = analyze_solution_database(args.database, args.output)
-    except ValueError as error:
+    except (FileNotFoundError, ValueError) as error:
         parser.error(str(error))
     print(f"{result['valid_solutions']} valid solutions, {result['quick_orbits']} quick orbits")
     print(f"Catalog: {args.output}")

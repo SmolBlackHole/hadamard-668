@@ -6,14 +6,13 @@ import numpy as np
 
 from hadamard.models import Phase, SearchConfig, SolveRequest
 from hadamard.negacyclic_gs4.verification import verify_candidate
-from hadamard.workflow import RunTask, Strategy, execute
+from hadamard.workflow import RunTask, SearchOptions, Strategy, execute
 
 
 def test_workflow_partitions_targeted_work_and_collects_trace_on_request() -> None:
     task = RunTask(
-        strategy=Strategy.GS4,
         request=SolveRequest(n=43, seed=0, candidate_budget=1_000_000),
-        config=SearchConfig(escape_quench_budget=1),
+        method=SearchOptions(config=SearchConfig(escape_quench_budget=1)),
     )
     traced = execute(replace(task, trace_phases=True))
     quiet = execute(task)
@@ -33,13 +32,12 @@ def test_workflow_partitions_targeted_work_and_collects_trace_on_request() -> No
 
 def test_workflow_returns_a_verified_paley_reference() -> None:
     task = RunTask(
-        strategy=Strategy.PALEY_NG,
         request=SolveRequest(n=52, seed=42, candidate_budget=1),
-        config=SearchConfig(),
+        method=Strategy.PALEY_NG,
     )
     record = execute(task)
 
-    assert record.task is task and record.result.request is task.request
+    assert record.method is Strategy.PALEY_NG and record.result.request is task.request
     assert record.result.solved and record.result.sequences.shape == (4, 52)
     assert record.result.candidate_evals == record.metrics.total_candidate_evals == 0
     verify_candidate(record.result.sequences)

@@ -9,17 +9,6 @@ from .models import Phase, PhaseEvent
 
 
 @dataclass(slots=True)
-class PhaseTimings:
-    """Accumulate elapsed seconds by phase across a run."""
-
-    seconds: dict[Phase, float] = field(default_factory=dict[Phase, float])
-
-    def record(self, event: PhaseEvent) -> None:
-        """Add the measured time of a completed phase."""
-        self.seconds[event.phase] = self.seconds.get(event.phase, 0.0) + event.elapsed_seconds
-
-
-@dataclass(slots=True)
 class RunMetrics:
     """Collect versioned run statistics from the observed phase boundaries."""
 
@@ -37,12 +26,12 @@ class RunMetrics:
     tabu_solves: int = 0
     tabu_walks: int = 0
     solve_phase: Phase | None = None
-    _timings: PhaseTimings = field(default_factory=PhaseTimings, init=False)
+    _timings: dict[Phase, float] = field(default_factory=dict[Phase, float], init=False)
     _events: list[PhaseEvent] = field(default_factory=list[PhaseEvent], init=False)
 
     def record(self, event: PhaseEvent) -> None:
         """Partition completed evaluation and move counts among search phases."""
-        self._timings.record(event)
+        self._timings[event.phase] = self._timings.get(event.phase, 0.0) + event.elapsed_seconds
         if self.trace_phases:
             self._events.append(event)
 
@@ -73,7 +62,7 @@ class RunMetrics:
     @property
     def timings(self) -> Mapping[Phase, float]:
         """Return elapsed seconds by completed phase."""
-        return self._timings.seconds
+        return self._timings
 
     @property
     def events(self) -> Sequence[PhaseEvent]:
@@ -103,7 +92,7 @@ class RunMetrics:
 
     def to_dict(self) -> dict[str, object]:
         """Serialize the rewrite's measured statistics in schema version 3."""
-        seconds = self._timings.seconds
+        seconds = self._timings
         return {
             "stats_schema_version": 3,
             "greedy_moves": self.greedy_moves,

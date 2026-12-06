@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hadamard.app import create_app
+from hadamard.app import create_solver
 from hadamard.models import Phase, SolveRequest
+from hadamard.monitoring import RunMetrics
 from hadamard.negacyclic_gs4.verification import verify_candidate
 
 
@@ -32,7 +33,7 @@ from hadamard.negacyclic_gs4.verification import verify_candidate
 def test_serial_solver_matches_seeded_references(
     n: int, budget: int, energy: int, evaluations: int, digest: str
 ) -> None:
-    result = create_app().solver.solve(SolveRequest(n, 42, budget))
+    result = create_solver().solve(SolveRequest(n, 42, budget))
 
     assert result.energy == energy
     assert result.candidate_evals == evaluations
@@ -44,37 +45,29 @@ def test_serial_solver_matches_seeded_references(
 
 def test_monitoring_preserves_the_tabu_result_and_accounts_for_search_work() -> None:
     request = SolveRequest(17, 42, 30_000)
-    plain = create_app()
-    monitored = create_app(timings=True, trace_phases=True)
+    metrics = RunMetrics(trace_phases=True)
+    expected = create_solver().solve(request)
+    actual = create_solver(observers=(metrics.record,)).solve(request)
 
-    expected = plain.solver.solve(request)
-    actual = monitored.solver.solve(request)
-
-    assert plain.timings is None
-    assert plain.trace is None
-    assert monitored.timings is not None
-    assert monitored.trace is not None
     assert np.array_equal(actual.sequences, expected.sequences)
     assert (actual.energy, actual.candidate_evals) == (expected.energy, expected.candidate_evals)
-    assert sum(event.evaluations for event in monitored.trace) == actual.candidate_evals
-    assert sum(event.evaluations for event in monitored.trace if event.phase is Phase.TABU) == 5_984
+    assert sum(event.evaluations for event in metrics.events) == actual.candidate_evals
+    assert sum(event.evaluations for event in metrics.events if event.phase is Phase.TABU) == 5_984
 
 
 def test_monitoring_accounts_for_a_targeted_phase_without_changing_the_result() -> None:
     request = SolveRequest(43, 0, 1_000_000)
-    plain = create_app().solver.solve(request)
-    monitored = create_app(timings=True, trace_phases=True)
-    actual = monitored.solver.solve(request)
+    metrics = RunMetrics(trace_phases=True)
+    plain = create_solver().solve(request)
+    actual = create_solver(observers=(metrics.record,)).solve(request)
 
-    assert monitored.timings is not None
-    assert monitored.trace is not None
     assert np.array_equal(actual.sequences, plain.sequences)
     assert (actual.energy, actual.candidate_evals) == (plain.energy, plain.candidate_evals)
-    targeted = [event for event in monitored.trace if event.phase is Phase.TARGETED]
+    targeted = [event for event in metrics.events if event.phase is Phase.TARGETED]
     assert len(targeted) == 1
     assert 0 < targeted[0].evaluations < actual.candidate_evals <= request.candidate_budget
-    assert sum(event.evaluations for event in monitored.trace) == actual.candidate_evals
-    assert Phase.TARGETED in monitored.timings.seconds
+    assert sum(event.evaluations for event in metrics.events) == actual.candidate_evals
+    assert Phase.TARGETED in metrics.timings
 
 
 def _run_cli(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:

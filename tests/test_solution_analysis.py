@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hadamard.models import SearchConfig, SolveRequest
+from hadamard.models import SolveRequest
 from hadamard.negacyclic_gs4.construction import paley_ng_sequences
 from hadamard.solution_analysis import FEATURE_VERSION, analyze_solution_database, solution_features
 from hadamard.storage import save_runs
@@ -33,7 +33,7 @@ def test_solution_features_for_order_four() -> None:
 def test_analysis_persists_versioned_features_and_catalog(tmp_path: Path) -> None:
     database = tmp_path / "runs.db"
     output = tmp_path / "catalog.json"
-    run = execute(RunTask(Strategy.PALEY_NG, SolveRequest(4, 1, 1), SearchConfig()))
+    run = execute(RunTask(SolveRequest(4, 1, 1), Strategy.PALEY_NG))
     save_runs(database, [run])
 
     result = analyze_solution_database(database, output)
@@ -43,12 +43,18 @@ def test_analysis_persists_versioned_features_and_catalog(tmp_path: Path) -> Non
     assert result["feature_version"] == FEATURE_VERSION
     assert result["by_n"]["4"]["paley_orbit"] == 1
     with closing(sqlite3.connect(database)) as connection:
+        connection.row_factory = sqlite3.Row
+        metadata = connection.execute(
+            "SELECT id, strategy, n, seed, validation_hash, orbit_hash, seqs_b64 FROM solutions"
+        ).fetchone()
         row = connection.execute(
             "SELECT feature_version, features_json FROM solution_features"
         ).fetchone()
+    assert metadata is not None
     assert row is not None
     assert row[0] == FEATURE_VERSION
     features = result["solutions"][0]["features"]
+    assert result["solutions"][0] == {**dict(metadata), "features": features}
     assert json.loads(row[1]) == features
     assert features == solution_features(paley_ng_sequences(4))
     assert features["neighbor_q_histogram"] == {"0": 8, "1": 8}
@@ -71,9 +77,22 @@ def test_analysis_cli_does_not_replace_catalog_without_database(
     assert not output.exists()
 
 
+def test_analysis_preserves_existing_catalog_without_database(tmp_path: Path) -> None:
+    database = tmp_path / "missing.db"
+    output = tmp_path / "catalog.json"
+    original = b'{"valid_solutions": 7}'
+    output.write_bytes(original)
+
+    with pytest.raises(FileNotFoundError, match="database does not exist"):
+        analyze_solution_database(database, output)
+
+    assert output.read_bytes() == original
+    assert not database.exists()
+
+
 def test_analysis_cannot_replace_the_database(tmp_path: Path) -> None:
     db_path = tmp_path / "runs.db"
-    run = execute(RunTask(Strategy.PALEY_NG, SolveRequest(4, 1, 1), SearchConfig()))
+    run = execute(RunTask(SolveRequest(4, 1, 1), Strategy.PALEY_NG))
     save_runs(db_path, [run])
     original = db_path.read_bytes()
 

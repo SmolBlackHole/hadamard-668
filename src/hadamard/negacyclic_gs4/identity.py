@@ -10,6 +10,7 @@ from math import factorial, prod
 import numpy as np
 
 from ..models import SequenceArray
+from .state import validate_sequences
 
 CANONICALIZER = "gs4-quick-orbit-v1"
 
@@ -41,10 +42,7 @@ def _row_orbit(value: int, n: int) -> Iterator[int]:
 
 
 def _encoded_rows(sequences: SequenceArray) -> tuple[int, list[int]]:
-    if sequences.ndim != 2 or sequences.shape[0] != 4 or sequences.shape[1] == 0:
-        raise ValueError("GS4 state must have shape (4, n) with positive n")
-    if not np.all(np.abs(sequences) == 1):
-        raise ValueError("GS4 state must contain only -1 and 1")
+    validate_sequences(sequences)
     return sequences.shape[1], [_encode_row(row) for row in sequences]
 
 
@@ -70,7 +68,7 @@ def identify_state(sequences: SequenceArray) -> StateIdentity:
         count=sequences.size,
     )
     return StateIdentity(
-        validation_hash=sha256(sequences.astype(np.int8, copy=False).tobytes()).hexdigest(),
+        validation_hash=sha256(sequences.tobytes()).hexdigest(),
         orbit_hash=sha256(packed).hexdigest(),
         canonical_b64=b64encode(representative.tobytes()).decode("ascii"),
     )

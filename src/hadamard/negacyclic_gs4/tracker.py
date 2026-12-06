@@ -12,6 +12,7 @@ import numpy.typing as npt
 from ..models import SequenceArray
 from .escape import targeted_columns
 from .kernels import tabu_walk
+from .state import validate_sequences
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,11 +34,7 @@ class NegacyclicTracker:
     """
 
     def __init__(self, initial: SequenceArray) -> None:
-        if initial.ndim != 2 or initial.shape[0] != 4 or initial.shape[1] == 0:
-            raise ValueError("a negacyclic GS4 state must have shape (4, n) with n > 0")
-        if initial.dtype != np.int8 or not np.all((initial == 1) | (initial == -1)):
-            raise ValueError("a negacyclic GS4 state must contain int8 values -1 or 1")
-
+        validate_sequences(initial)
         self._sequences = initial.copy(order="C")
         self._residual = _reduced_residual(self._sequences)
         self._score = _squared_residual_norm(self._residual)
@@ -49,8 +46,8 @@ class NegacyclicTracker:
 
     @property
     def sequences(self) -> SequenceArray:
-        """Borrow the current sequences for reading. Copy to retain a snapshot."""
-        return self._sequences
+        """Borrow a read-only view. Copy it to retain a snapshot."""
+        return np.asarray(self._sequences.data.toreadonly())
 
     @property
     def energy(self) -> int:

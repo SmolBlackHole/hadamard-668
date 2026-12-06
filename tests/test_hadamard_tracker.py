@@ -64,8 +64,23 @@ def test_tabu_adopts_a_consistent_improvement_and_discards_later_walk() -> None:
 def test_tracker_rejects_empty_or_nonbinary_state() -> None:
     with pytest.raises(ValueError, match="shape"):
         NegacyclicTracker(np.empty((4, 0), dtype=np.int8))
-    with pytest.raises(ValueError, match="-1 or 1"):
+    with pytest.raises(ValueError, match="only -1 and 1"):
         NegacyclicTracker(np.zeros((4, 1), dtype=np.int8))
+
+
+def test_tracker_exposes_a_read_only_live_view() -> None:
+    initial = _sequences(4, 42)
+    tracker = NegacyclicTracker(initial)
+    view = tracker.sequences
+
+    with pytest.raises(ValueError, match="read-only"):
+        view[0, 0] *= -1
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        view.setflags(write=True)
+
+    tracker.accept(0)
+    assert view[0, 0] == -initial[0, 0]
+    np.testing.assert_array_equal(view, tracker.sequences)
 
 
 def test_reduced_residual_norm_can_exceed_int32() -> None:

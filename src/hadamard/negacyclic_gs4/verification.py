@@ -4,6 +4,7 @@ import numpy as np
 
 from ..models import SequenceArray
 from .construction import build_gs4
+from .state import validate_sequences
 
 
 class InvalidMatrix(ValueError):
@@ -30,11 +31,10 @@ def independent_audit(rows: list[list[int]]) -> None:
 
 def verify_gs4_sequences(sequences: SequenceArray) -> None:
     """Check shape, alphabet, and all nonzero-lag negaperiodic residuals."""
-    if sequences.ndim != 2 or sequences.shape[0] != 4 or sequences.shape[1] == 0:
-        raise InvalidMatrix("candidate must have shape (4, n) with n > 0")
-    if not np.all(np.abs(sequences) == 1):
-        raise InvalidMatrix("candidate sequences contain a value other than -1 or 1")
-
+    try:
+        validate_sequences(sequences)
+    except ValueError as error:
+        raise InvalidMatrix(str(error)) from error
     values = sequences.astype(np.int64)
     for lag in range(1, values.shape[1]):
         residual = sum(int(row[:-lag] @ row[lag:]) - int(row[-lag:] @ row[:lag]) for row in values)

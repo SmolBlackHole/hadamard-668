@@ -3,9 +3,10 @@
 Parent: [Documentation index](README.md)
 
 The production solver searches four binary sequences of length `n`.
-`hadamard.app.create_app` supplies the start generator, tracker factory,
+`hadamard.app.create_solver` supplies the start generator, tracker factory,
 independent verifier, and optional observers. `Solver.solve()` takes a request
-with a fixed seed and candidate budget and returns the best observed state.
+with a fixed seed and candidate budget and returns a snapshot of the best
+observed state.
 The [mathematical model](mathematics.md) derives the exact energy.
 
 ## Contents

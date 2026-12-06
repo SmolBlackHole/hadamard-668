@@ -17,14 +17,15 @@ Parent: [Documentation index](README.md)
 flowchart TD
     Launcher["run.py"] --> CLI["hadamard.cli"]
     Installed["python -m hadamard"] --> CLI
-    CLI --> Pipeline["hadamard.workflow.execute"]
+    CLI -->|RunTask| Pipeline["hadamard.workflow.execute"]
     CLI --> Audit["SQLite audit"]
     Pipeline --> Strategy{"Strategy"}
-    Strategy -->|gs4| Search["Heuristic search"]
+    Strategy -->|gs4| App["app.create_solver"]
+    App --> Search["Heuristic search"]
     Strategy -->|paley-ng| Exact["Paley/Ito or input error"]
     Search --> Candidate{"Energy = 0?"}
     Candidate -->|yes| Verify["Residual and full matrix verification"]
-    Candidate -->|no| Result["Run result"]
+    Candidate -->|no| Result["RunRecord"]
     Exact --> Verify
     Verify --> Result
     Result --> Store["Optional SQLite persistence"]
@@ -64,11 +65,15 @@ The database audit checks stored payloads and identities. See
 
 ## Solver composition
 
-The CLI creates one typed task per seed. Each task carries the search request,
-configuration and selected GS4 start. `hadamard.app.create_app` supplies the
-start generator, tracker factory, independent verifier and optional observers.
-The run record carries the original solver result and its measurements to the
-CLI and SQLite writer.
+The CLI creates one `RunTask` per seed. A GS4 task carries `SearchOptions`
+with its configuration and start kind. A Paley/Ito task selects the exact
+construction directly. `hadamard.app.create_solver` supplies the GS4 start
+generator, tracker factory, independent verifier and optional observers.
+
+`SolveResult` owns the request and a read-only sequence snapshot. `RunRecord`
+adds the selected method and the run's metrics for the CLI and SQLite writer.
+One `RunMetrics` collector aggregates phase work and timings, with an optional
+per-phase trace.
 
 The solver controls candidate order and budget. The negacyclic GS4 tracker owns
 the working sequence array and caches. Its Tabu kernel consumes an isolated
