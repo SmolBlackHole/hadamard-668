@@ -8,6 +8,10 @@ from ..models import SequenceArray
 from .construction import build_gs4
 from .state import validate_sequences
 
+_BIT_COUNT: np.ufunc | None = getattr(np, "bitwise_count", None)
+_AUDIT_BLOCK_ROWS = 8
+_MIN_BLOCK_AUDIT_ORDER = 64
+
 
 class InvalidMatrix(ValueError):
     """Indicate a failure of the Hadamard acceptance checks."""
@@ -31,6 +35,39 @@ def _checked_row_masks(rows: list[list[int]], order: int) -> Iterator[int]:
         yield mask
 
 
+def _invalid_dot(row: int, column: int, dot: int) -> InvalidMatrix:
+    return InvalidMatrix(
+        f"independent audit failed for rows {column + 1} and {row + 1}: dot product is {dot}"
+    )
+
+
+def _audit_packed_blocks(rows: SequenceArray, bit_count: np.ufunc) -> None:
+    """Check the strict lower triangle using fixed-height blocks of packed rows."""
+    order = rows.shape[0]
+    packed = np.packbits(rows < 0, axis=1)
+    padding = (-packed.shape[1]) % np.dtype(np.uint64).itemsize
+    if padding:
+        packed = np.pad(packed, ((0, 0), (0, padding)))
+    words = packed.view(np.uint64)
+    xor = np.empty((_AUDIT_BLOCK_ROWS, *words.shape), dtype=np.uint64)
+    counts = np.empty(xor.shape, dtype=np.uint8)
+    triangle = np.tri(_AUDIT_BLOCK_ROWS, k=-1, dtype=np.bool_)
+
+    for start in range(0, order, _AUDIT_BLOCK_ROWS):
+        stop = min(start + _AUDIT_BLOCK_ROWS, order)
+        height = stop - start
+        xor_block = xor[:height, :stop]
+        count_block = counts[:height, :stop]
+        np.bitwise_xor(words[start:stop, None], words[None, :stop], out=xor_block)
+        bit_count(xor_block, out=count_block)
+        mismatches = count_block.sum(axis=-1, dtype=np.int64)
+        invalid = 2 * mismatches != order
+        invalid[:, start:stop] &= triangle[:height, :height]
+        if invalid.any():
+            row, column = divmod(int(np.flatnonzero(invalid)[0]), stop)
+            raise _invalid_dot(start + row, column, order - 2 * int(mismatches[row, column]))
+
+
 def independent_audit(rows: list[list[int]] | SequenceArray) -> None:
     """Check the signs, shape, and exact dot product of every pair of rows."""
     masks: list[int] | Iterator[int]
@@ -41,6 +78,9 @@ def independent_audit(rows: list[list[int]] | SequenceArray) -> None:
         invalid_rows = np.flatnonzero(np.any((rows != -1) & (rows != 1), axis=1))
         if invalid_rows.size:
             raise InvalidMatrix(f"row {invalid_rows[0] + 1} contains a value other than -1 or 1")
+        if _BIT_COUNT is not None and order >= _MIN_BLOCK_AUDIT_ORDER:
+            _audit_packed_blocks(rows, _BIT_COUNT)
+            return
         masks = _pack_sign_rows(rows)
     else:
         order = len(rows)
@@ -49,13 +89,11 @@ def independent_audit(rows: list[list[int]] | SequenceArray) -> None:
         raise InvalidMatrix("matrix must not be empty")
 
     previous_masks: list[int] = []
-    for i, mask in enumerate(masks, start=1):
-        for j, previous in enumerate(previous_masks, start=1):
+    for i, mask in enumerate(masks):
+        for j, previous in enumerate(previous_masks):
             dot = order - 2 * (mask ^ previous).bit_count()
             if dot != 0:
-                raise InvalidMatrix(
-                    f"independent audit failed for rows {j} and {i}: dot product is {dot}"
-                )
+                raise _invalid_dot(i, j, dot)
         previous_masks.append(mask)
 
 

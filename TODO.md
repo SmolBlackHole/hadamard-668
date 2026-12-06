@@ -150,6 +150,23 @@ preserve the exact constructions and historical experiment data.
 - [x] Compare seeded phase traces, warm runs, and initial JIT overhead.
       Pass all 127 tests on Python 3.15.
 
+## 13. Narrow Tabu accumulators and batch matrix checks (complete)
+
+- [x] Select the smallest exact Tabu accumulator for the sequence length and
+      prepare only its kernel specialization.
+- [x] Compare the packed matrix in fixed-height row blocks when vectorized
+      population count is available.
+- [x] Compare the accumulator widths and packed matrix checks against the
+      established paths. Pass all 131 tests on Python 3.15.
+
+## 14. Share benchmark workers and reuse exact constructions (complete)
+
+- [x] Run both start modes in one pool and preserve their seed order and reports.
+- [x] Cache independently verified Paley sequences by length within each worker.
+- [x] Avoid redundant orbit calculations when exporting the solution catalog.
+- [x] Compare timings and results against separate runs and the prior feature
+      calculations. Pass all 135 tests on Python 3.15.
+
 ## Research backlog
 
 Start the navigation experiments by checking the GF(2) Paired-Flip parity

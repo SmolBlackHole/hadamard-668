@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from functools import partial
+from functools import lru_cache, partial
 from time import perf_counter
 
 import numpy as np
 
-from .models import PhaseObserver, SearchConfig, SolveRequest, SolveResult
+from .models import PhaseObserver, SearchConfig, SequenceArray, SolveRequest, SolveResult
 from .negacyclic_gs4.construction import paley_ng_sequences
 from .negacyclic_gs4.starts import StartKind, initial_sequences
 from .negacyclic_gs4.tracker import NegacyclicTracker, prepare_greedy_kernel, prepare_tabu_kernel
@@ -45,9 +45,15 @@ def create_solver(
     )
 
 
-def solve_paley(request: SolveRequest) -> SolveResult:
-    """Construct and independently verify an exact Paley/Ito result."""
-    started = perf_counter()
-    sequences = paley_ng_sequences(request.n)
+@lru_cache(maxsize=8)
+def _verified_paley_sequences(n: int) -> SequenceArray:
+    sequences = paley_ng_sequences(n)
     verify_candidate(sequences)
+    return np.frombuffer(sequences.tobytes(), dtype=np.int8).reshape(sequences.shape)
+
+
+def solve_paley(request: SolveRequest) -> SolveResult:
+    """Return the verified Paley/Ito construction for this length."""
+    started = perf_counter()
+    sequences = _verified_paley_sequences(request.n)
     return SolveResult.from_sequences(request, sequences, 0, 0, perf_counter() - started, True)

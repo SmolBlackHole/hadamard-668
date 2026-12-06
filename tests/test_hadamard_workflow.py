@@ -3,8 +3,10 @@
 from dataclasses import replace
 
 import numpy as np
+import pytest
 
-from hadamard.models import Phase, SearchConfig, SolveRequest
+from hadamard import app
+from hadamard.models import Phase, SearchConfig, SequenceArray, SolveRequest
 from hadamard.negacyclic_gs4.verification import verify_candidate
 from hadamard.workflow import RunTask, SearchOptions, Strategy, execute, plan_runs
 
@@ -58,3 +60,26 @@ def test_workflow_returns_a_verified_paley_reference() -> None:
     assert record.result.solved and record.result.sequences.shape == (4, 52)
     assert record.result.candidate_evals == record.metrics.total_candidate_evals == 0
     verify_candidate(record.result.sequences)
+
+
+def test_paley_reuses_one_verified_state_for_distinct_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verified_orders: list[int] = []
+
+    def verify(sequences: SequenceArray) -> None:
+        verify_candidate(sequences)
+        verified_orders.append(4 * sequences.shape[1])
+
+    monkeypatch.setattr(app, "verify_candidate", verify)
+    app._verified_paley_sequences.cache_clear()
+    requests = (SolveRequest(2, 1, 1), SolveRequest(2, 2, 1))
+    try:
+        results = [execute(RunTask(request, Strategy.PALEY_NG)).result for request in requests]
+    finally:
+        app._verified_paley_sequences.cache_clear()
+
+    assert verified_orders == [8]
+    assert [result.request for result in results] == list(requests)
+    assert results[0].sequence_bytes == results[1].sequence_bytes
+    assert all(result.solved and not result.sequences.flags.writeable for result in results)

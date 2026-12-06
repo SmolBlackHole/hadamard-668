@@ -12,7 +12,7 @@ import numpy.typing as npt
 
 from ..models import SequenceArray, validate_tabu_weights
 from .escape import FlipColumns, targeted_columns
-from .kernels import greedy_flip, tabu_walk
+from .kernels import TabuAccumulator, greedy_flip, tabu_walk
 from .state import validate_sequences
 
 # Keep the three weight terms and a signed 64-bit candidate score within float64.
@@ -171,11 +171,15 @@ class NegacyclicTracker:
             scale = 1.0
         samples = rng.random((steps, self._sequences.size))
         samples *= noise / scale
-        return self._walk(samples, tenure / scale, decay, base_weight=1.0 / scale)
+        delta_scores = np.empty(
+            self._sequences.size, dtype=_tabu_accumulator_dtype(self._sequences.shape[1])
+        )
+        return self._walk(samples, delta_scores, tenure / scale, decay, base_weight=1.0 / scale)
 
     def _walk(
         self,
         noise: npt.NDArray[np.float64],
+        delta_scores: npt.NDArray[TabuAccumulator],
         tenure: float,
         decay: float,
         *,
@@ -191,6 +195,7 @@ class NegacyclicTracker:
             self._geometry.lags,
             self._geometry.signs,
             noise,
+            delta_scores,
             float(tenure),
             float(decay),
             base_weight,
@@ -211,11 +216,27 @@ def prepare_greedy_kernel() -> None:
     scratch.greedy_flip(0)
 
 
+def prepare_tabu_kernel(n: int) -> None:
+    """Prepare the Tabu specialization needed for this sequence length."""
+    _prepare_tabu_accumulator(_tabu_accumulator_dtype(n))
+
+
 @cache
-def prepare_tabu_kernel() -> None:
-    """Prepare the normal Tabu signature without steps, candidate work, or RNG."""
+def _tabu_accumulator_dtype(n: int) -> type[TabuAccumulator]:
+    # Each partial sum has at most m terms of magnitude 2*n plus a norm <= m.
+    bound = ((n - 1) // 2) * (2 * n + 1)
+    if bound <= np.iinfo(np.int16).max:
+        return np.int16
+    if bound <= np.iinfo(np.int32).max:
+        return np.int32
+    return np.int64
+
+
+@cache
+def _prepare_tabu_accumulator(dtype: type[TabuAccumulator]) -> None:
     scratch = NegacyclicTracker(np.ones((4, 5), dtype=np.int8))
-    scratch._walk(np.empty((0, scratch.sequences.size), dtype=np.float64), 1.0, 1.0)
+    size = scratch.sequences.size
+    scratch._walk(np.empty((0, size), dtype=np.float64), np.empty(size, dtype=dtype), 1.0, 1.0)
 
 
 def _flip_row(

@@ -95,8 +95,8 @@ on Windows and Linux with Python 3.15.
 | `python -m scripts.migrate_database --help` | Import an older SQLite archive into a fresh database |
 | `python -m scripts.bench_starts` | Run the predefined random-versus-cyclic benchmark |
 
-The start benchmark runs a fixed, potentially expensive sweep through the
-same batch runner as the CLI. Inspect
+The start benchmark runs both start modes in one batch and reports each mode
+in order. It uses the same batch runner as the CLI. Inspect
 [`scripts/bench_starts.py`](../scripts/bench_starts.py) before running it.
 Use [paired sweeps](experiments.md#ablations) to compare solver settings. The old
 ablation, Q=1 and interleaving experiments remain available at commit `cb3a4a1`.

@@ -12,6 +12,8 @@ from ..models import SequenceArray
 
 _jit: Any = njit
 
+type TabuAccumulator = np.int16 | np.int32 | np.int64
+
 
 @_jit(inline="always")
 def _apply_flip(
@@ -76,6 +78,7 @@ def tabu_walk(
     lags: npt.NDArray[np.intp],
     signs: npt.NDArray[np.int8],
     noise: npt.NDArray[np.float64],
+    delta_scores: npt.NDArray[TabuAccumulator],
     tenure: float,
     decay: float,
     base_weight: float,
@@ -94,12 +97,12 @@ def tabu_walk(
     Noise has one row of sequence-major candidates per allowed step. Returned
     state buffers are initialized only if the reduced score improved on the start.
     Base weight, tenure, and noise use the same scale for score comparisons.
+    The caller sizes the delta-score dtype for the worst-case partial sum.
     """
     n_candidates = sequences.size
     n_lags = residual.size
     deltas = deltas_by_lag.T
     penalties = np.zeros(n_candidates, dtype=np.float64)
-    delta_scores = np.empty(n_candidates, dtype=np.int64)
     best_sequences = np.empty_like(sequences)
     best_deltas_by_lag = np.empty_like(deltas_by_lag)
     best_norms = np.empty_like(squared_norms)
@@ -119,7 +122,7 @@ def tabu_walk(
             for candidate in range(n_candidates):
                 delta_scores[candidate] += int(deltas_by_lag[lag, candidate]) * factor
         for candidate in range(n_candidates):
-            delta_score = delta_scores[candidate]
+            delta_score = int(delta_scores[candidate])
             penalized = (score + delta_score) * (
                 base_weight + penalties[candidate] + noise[step, candidate]
             )

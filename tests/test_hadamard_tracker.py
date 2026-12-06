@@ -8,7 +8,11 @@ import pytest
 from hadamard.models import SequenceArray
 from hadamard.negacyclic_gs4.construction import build_gs4
 from hadamard.negacyclic_gs4.escape import targeted_columns
-from hadamard.negacyclic_gs4.tracker import NegacyclicTracker, _squared_residual_norm
+from hadamard.negacyclic_gs4.tracker import (
+    NegacyclicTracker,
+    _squared_residual_norm,
+    _tabu_accumulator_dtype,
+)
 
 
 def _matrix_energy(sequences: SequenceArray) -> int:
@@ -94,6 +98,32 @@ def test_extreme_finite_tabu_weights_preserve_delta_and_energy_caches(tenure: fl
     assert tracker.energy == _matrix_energy(tracker.sequences) == rebuilt.energy
     np.testing.assert_array_equal(
         tracker.flip_batch(0, initial.size), rebuilt.flip_batch(0, initial.size)
+    )
+
+
+def test_tabu_accumulator_widths_cover_the_partial_sum_bound() -> None:
+    assert _tabu_accumulator_dtype(181) is np.int16
+    assert _tabu_accumulator_dtype(182) is np.int32
+    assert _tabu_accumulator_dtype(46_341) is np.int32
+    assert _tabu_accumulator_dtype(46_342) is np.int64
+
+
+@pytest.mark.parametrize("n", (181, 182))
+def test_narrow_tabu_accumulator_matches_int64_when_total_score_is_wider(n: int) -> None:
+    initial = np.ones((4, n), dtype=np.int8)
+    narrow, wide = NegacyclicTracker(initial), NegacyclicTracker(initial)
+    steps = 12
+    assert narrow.energy // (64 * n) > np.iinfo(np.int16).max
+    samples = np.random.default_rng(42).random((steps, initial.size)) * 0.2
+
+    assert narrow.tabu(steps, np.random.default_rng(42), tenure=5.0, decay=0.7, noise=0.2) == (
+        wide._walk(samples, np.empty(initial.size, dtype=np.int64), 5.0, 0.7)
+    )
+
+    assert narrow.energy == wide.energy
+    np.testing.assert_array_equal(narrow.sequences, wide.sequences)
+    np.testing.assert_array_equal(
+        narrow.flip_batch(0, initial.size), wide.flip_batch(0, initial.size)
     )
 
 

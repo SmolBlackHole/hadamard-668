@@ -15,7 +15,7 @@ import numpy as np
 
 from .models import SequenceArray
 from .negacyclic_gs4.construction import paley_ng_sequences, supports_paley_ng
-from .negacyclic_gs4.identity import identify_state, quick_orbit_size
+from .negacyclic_gs4.identity import QuickOrbit, quick_orbit
 from .negacyclic_gs4.tracker import NegacyclicTracker
 from .negacyclic_gs4.verification import exact_energy
 from .storage import load_valid_solutions
@@ -89,15 +89,15 @@ def _naf(sequence: SequenceArray) -> list[int]:
 
 @cache
 def _paley_orbit(n: int) -> str | None:
-    return identify_state(paley_ng_sequences(n)).orbit_hash if supports_paley_ng(n) else None
+    return quick_orbit(paley_ng_sequences(n)).orbit_hash if supports_paley_ng(n) else None
 
 
 def solution_features(sequences: SequenceArray) -> SolutionFeatures:
     """Compute structural features for a tuple already verified as a solution."""
-    return _solution_features(sequences, identify_state(sequences).orbit_hash)
+    return _solution_features(sequences, quick_orbit(sequences))
 
 
-def _solution_features(sequences: SequenceArray, orbit_hash: str) -> SolutionFeatures:
+def _solution_features(sequences: SequenceArray, orbit: QuickOrbit) -> SolutionFeatures:
     tracker = NegacyclicTracker(sequences)
     n = sequences.shape[1]
     nafs = [_naf(row) for row in sequences]
@@ -111,7 +111,6 @@ def _solution_features(sequences: SequenceArray, orbit_hash: str) -> SolutionFea
     symbols = np.sum(
         (sequences > 0).astype(np.int8) * (1 << np.arange(4, dtype=np.int8))[:, None], axis=0
     )
-    orbit_size = quick_orbit_size(sequences)
     return {
         "sequence_sums_abs": sorted(abs(int(row.sum())) for row in sequences),
         "single_naf_signatures": sorted(nafs),
@@ -126,9 +125,9 @@ def _solution_features(sequences: SequenceArray, orbit_hash: str) -> SolutionFea
         "symbol_histogram": list(map(int, np.bincount(symbols, minlength=16))),
         "neighbor_q_min": min(q_counts),
         "neighbor_q_histogram": {str(q): count for q, count in sorted(q_counts.items())},
-        "quick_orbit_size": orbit_size,
-        "quick_orbit_stabilizer": 24 * (4 * n) ** 4 // orbit_size,
-        "paley_orbit": orbit_hash == _paley_orbit(n),
+        "quick_orbit_size": orbit.size,
+        "quick_orbit_stabilizer": 24 * (4 * n) ** 4 // orbit.size,
+        "paley_orbit": orbit.orbit_hash == _paley_orbit(n),
     }
 
 
@@ -160,16 +159,16 @@ def analyze_solution_database(db_path: Path, output: Path) -> SolutionCatalog:
     by_length: dict[int, list[CatalogEntry]] = defaultdict(list)
     for record in load_valid_solutions(db_path):
         sequences = np.frombuffer(record.sequence_bytes, dtype=np.int8).reshape(4, record.n)
-        orbit_hash = identify_state(sequences).orbit_hash
+        orbit = quick_orbit(sequences)
         entry: CatalogEntry = {
             "id": record.id,
             "strategy": record.strategy,
             "n": record.n,
             "seed": record.seed,
             "validation_hash": record.exact_hash,
-            "orbit_hash": orbit_hash,
+            "orbit_hash": orbit.orbit_hash,
             "seqs_b64": b64encode(record.sequence_bytes).decode("ascii"),
-            "features": _solution_features(sequences, orbit_hash),
+            "features": _solution_features(sequences, orbit),
         }
         entries.append(entry)
         by_length[entry["n"]].append(entry)

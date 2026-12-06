@@ -199,12 +199,12 @@ def test_targeted_quenches_share_budget_and_report_one_phase(
 def test_tabu_preparation_and_work_require_a_full_step(
     n: int, budget: int, expected_work: int, expected_steps: list[int]
 ) -> None:
-    prepared: list[bool] = []
+    prepared: list[int] = []
     requests: list[int] = []
 
     def walk(tracker: ScriptedTracker, steps: int, _rng: np.random.Generator) -> int:
         requests.append(steps)
-        assert prepared == [True]
+        assert prepared == [n]
         tracker.accept(0)
         return 1
 
@@ -214,7 +214,7 @@ def test_tabu_preparation_and_work_require_a_full_step(
         verify=lambda sequences: None,
         config=SearchConfig(tabu_steps=3, kick=False),
         tabu_walk=walk,
-        prepare_tabu=lambda: prepared.append(True),
+        prepare_tabu=prepared.append,
     )
 
     result = solver.solve(SolveRequest(n=n, seed=4, candidate_budget=budget))

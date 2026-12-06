@@ -81,7 +81,7 @@ class Solver[TrackerT: Tracker]:
         greedy_flip: Callable[[TrackerT, int], int] | None = None,
         prepare_greedy: Callable[[], None] | None = None,
         tabu_walk: Callable[[TrackerT, int, np.random.Generator], int] | None = None,
-        prepare_tabu: Callable[[], None] | None = None,
+        prepare_tabu: Callable[[int], None] | None = None,
         targeted_starts: Callable[[TrackerT], Iterable[SequenceArray | TrackerT]] | None = None,
     ) -> None:
         self._tracker_factory = tracker_factory
@@ -113,7 +113,7 @@ class Solver[TrackerT: Tracker]:
             and self._prepare_tabu is not None
             and request.candidate_budget >= self._first_tabu_cost(candidate_count)
         ):
-            self._prepare_tabu()
+            self._prepare_tabu(request.n)
 
         search_started = time.perf_counter()
         if self._observers:

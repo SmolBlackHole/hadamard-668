@@ -28,6 +28,9 @@ found by search.
 `--order` accepts one or more matrix orders `4n`. Use `--runs` to repeat each
 order with the selected strategy.
 
+For `paley-ng`, a worker verifies the construction once per cached order.
+It reuses the immutable sequences when producing further results for that order.
+
 ## Paley/Ito path
 
 The implemented prime-field case applies exactly when

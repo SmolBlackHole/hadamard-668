@@ -25,50 +25,83 @@ class StateIdentity:
     canonicalizer: str = CANONICALIZER
 
 
-def _encode_row(row: SequenceArray) -> int:
-    value = 0
-    for item in reversed(row):
-        value = (value << 1) | (1 if item == 1 else 0)
-    return value
+@dataclass(frozen=True, slots=True)
+class QuickOrbit:
+    """The canonical digest and number of states in a quick orbit."""
+
+    orbit_hash: str
+    size: int
 
 
-def _row_orbit(value: int, n: int) -> Iterator[int]:
+def _negashift_cycle(value: int, n: int) -> Iterator[int]:
     mask = (1 << n) - 1
-    reversed_value = int(f"{value:0{n}b}"[::-1], 2)
-    for current in (value, reversed_value):
-        for _ in range(2 * n):
-            yield current
-            current = ((current << 1) & mask) | (1 ^ (current >> (n - 1)))
+    current = value
+    while True:
+        yield current
+        current = ((current << 1) & mask) | (1 ^ (current >> (n - 1)))
+        if current == value:
+            return
 
 
-def _encoded_rows(sequences: SequenceArray) -> tuple[int, list[int]]:
+def _row_orbit(value: int, n: int) -> tuple[int, int]:
+    reflected = int(f"{value:0{n}b}"[::-1], 2)
+    canonical = value
+    reflected_in_cycle = False
+    period = 0
+    for current in _negashift_cycle(value, n):
+        if current < canonical:
+            canonical = current
+        if current == reflected:
+            reflected_in_cycle = True
+        period += 1
+    if reflected_in_cycle:
+        return canonical, period
+    # Reversal conjugates a negashift to its inverse, so the disjoint cycle has the same size.
+    return min(canonical, min(_negashift_cycle(reflected, n))), 2 * period
+
+
+def _row_orbits(sequences: SequenceArray) -> list[tuple[int, int]]:
     validate_sequences(sequences)
-    return sequences.shape[1], [_encode_row(row) for row in sequences]
+    n = sequences.shape[1]
+    packed = np.packbits(sequences > 0, axis=1, bitorder="little")
+    return sorted(_row_orbit(int.from_bytes(row, "little"), n) for row in packed)
+
+
+def _orbit_size(orbits: list[tuple[int, int]]) -> int:
+    distinct_orders = factorial(len(orbits))
+    for copies in Counter(canonical for canonical, _ in orbits).values():
+        distinct_orders //= factorial(copies)
+    return distinct_orders * prod(size for _, size in orbits)
+
+
+def _orbit_hash(orbits: list[tuple[int, int]], n: int) -> str:
+    width = (n + 7) // 8
+    packed = b"".join(canonical.to_bytes(width, "big") for canonical, _ in orbits)
+    return sha256(packed).hexdigest()
+
+
+def quick_orbit(sequences: SequenceArray) -> QuickOrbit:
+    """Compute the orbit hash and size by visiting each row orbit once."""
+    orbits = _row_orbits(sequences)
+    return QuickOrbit(_orbit_hash(orbits, sequences.shape[1]), _orbit_size(orbits))
 
 
 def quick_orbit_size(sequences: SequenceArray) -> int:
     """Count states reachable by independent row actions and permutations."""
-    n, rows = _encoded_rows(sequences)
-    orbits = [set(_row_orbit(row, n)) for row in rows]
-    distinct_orders = factorial(len(rows))
-    for copies in Counter(min(orbit) for orbit in orbits).values():
-        distinct_orders //= factorial(copies)
-    return distinct_orders * prod(len(orbit) for orbit in orbits)
+    return _orbit_size(_row_orbits(sequences))
 
 
 def identify_state(sequences: SequenceArray) -> StateIdentity:
     """Compute the raw SHA-256, canonical SHA-256, and canonical payload for a state."""
-    n, rows = _encoded_rows(sequences)
-    width = (n + 7) // 8
-    canonical = sorted(min(_row_orbit(row, n)) for row in rows)
-    packed = b"".join(row.to_bytes(width, "big") for row in canonical)
+    orbits = _row_orbits(sequences)
+    n = sequences.shape[1]
     representative = np.fromiter(
-        (1 if row & (1 << column) else -1 for row in canonical for column in range(n)),
+        (1 if row & (1 << column) else -1 for row, _ in orbits for column in range(n)),
         dtype=np.int8,
         count=sequences.size,
     )
     return StateIdentity(
         validation_hash=sha256(sequences.tobytes()).hexdigest(),
-        orbit_hash=sha256(packed).hexdigest(),
+        orbit_hash=_orbit_hash(orbits, n),
         canonical_b64=b64encode(representative.tobytes()).decode("ascii"),
     )

@@ -95,10 +95,13 @@ on the starting energy. The statistics include every executed Tabu step.
 The tracker scales extreme finite weights together before passing them to
 the kernel. Penalties and noise use the same flat candidate order as the delta
 columns, so the kernel only decodes the chosen flip. The private Tabu snapshot
-groups its deltas by lag and skips any lag whose residual is zero. On adoption,
-the tracker converts the deltas back to the candidate-major layout used by
-greedy search. Kernel preparation runs before the search timer when the budget
-can fund a full stalled greedy scan and one Tabu step, totaling `8n` scores.
+groups its deltas by lag and skips any lag whose residual is zero. The temporary
+score array uses the smallest signed dtype that fits the worst-case partial
+sum `m(2n + 1)`, with `m = floor((n - 1) / 2)`. The total score uses `int64`.
+On adoption, the tracker converts the deltas back to the candidate-major layout
+used by greedy search. The matching kernel specialization is prepared before
+the search timer when the budget can fund a full stalled greedy scan and one
+Tabu step, totaling `8n` scores.
 
 ## Targeted escape
 
@@ -145,7 +148,8 @@ orthogonality independently. Both checks use exact XOR and population counts.
 The residual check shifts each packed sequence and reverses the signs of the
 wrapped entries before counting mismatches. It checks the independent lags,
 since the mirrored residual has opposite sign and the even midpoint is zero.
-The matrix audit packs its NumPy rows directly.
+The matrix audit packs its NumPy rows directly. For larger arrays it checks
+row blocks with NumPy's vectorized population count when available.
 
 `hadamard.storage` can save each result in SQLite. Verified solutions also enter
 the deduplicated solution catalog. Both CLI launchers support SQLite output.

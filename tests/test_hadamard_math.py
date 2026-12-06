@@ -6,8 +6,9 @@ from re import escape
 import numpy as np
 import pytest
 
+from hadamard.negacyclic_gs4 import verification
 from hadamard.negacyclic_gs4.construction import build_gs4, paley_ng_sequences
-from hadamard.negacyclic_gs4.identity import identify_state
+from hadamard.negacyclic_gs4.identity import _row_orbit, identify_state
 from hadamard.negacyclic_gs4.starts import StartKind, initial_sequences
 from hadamard.negacyclic_gs4.verification import (
     InvalidMatrix,
@@ -69,8 +70,14 @@ def test_independent_audit_rejects_invalid_matrices(rows: list[list[int]], messa
         independent_audit(rows)
 
 
-@pytest.mark.parametrize("array_input", [False, True])
-def test_independent_audit_preserves_high_bits_and_signed_dot_products(array_input: bool) -> None:
+@pytest.mark.parametrize(
+    ("array_input", "force_scalar"), [(False, False), (True, False), (True, True)]
+)
+def test_independent_audit_preserves_high_bits_and_signed_dot_products(
+    array_input: bool, force_scalar: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if force_scalar:
+        monkeypatch.setattr(verification, "_BIT_COUNT", None)
     order = 128
     rows = [[(-1) ** (row & column).bit_count() for column in range(order)] for row in range(order)]
     independent_audit(np.asarray(rows, dtype=np.int8) if array_input else rows)
@@ -108,6 +115,19 @@ def test_candidate_and_builder_reject_empty_sequences() -> None:
         verify_candidate(empty)
     with pytest.raises(ValueError, match="positive n"):
         build_gs4(empty)
+
+
+def test_row_orbit_period_matches_full_enumeration() -> None:
+    for n in range(1, 9):
+        for value in range(1 << n):
+            word = f"{value:0{n}b}"
+            expected: set[int] = set()
+            for start in (word, word[::-1]):
+                current = start
+                for _ in range(2 * n):
+                    expected.add(int(current, 2))
+                    current = current[1:] + ("0" if current[0] == "1" else "1")
+            assert _row_orbit(value, n) == (min(expected), len(expected))
 
 
 @pytest.mark.parametrize("n", [1, 7, 8, 9, 167])

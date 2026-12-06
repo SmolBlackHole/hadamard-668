@@ -20,10 +20,11 @@ import numpy as np
 import pytest
 
 from hadamard import batch, cli
-from hadamard.models import SolveRequest, SolveResult
+from hadamard.models import SearchConfig, SolveRequest, SolveResult
 from hadamard.monitoring import RunMetrics
 from hadamard.negacyclic_gs4.starts import StartKind
 from hadamard.workflow import RunRecord, RunTask, SearchOptions, Strategy, execute
+from scripts import bench_starts
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -61,6 +62,43 @@ def test_format_time() -> None:
     assert cli._format_time(0.0005) == "500us"
     assert cli._format_time(0.5) == "500ms"
     assert cli._format_time(5.0) == "5.0s"
+
+
+@pytest.mark.parametrize("fail_cyclic", [False, True])
+def test_start_benchmark_groups_one_batch_by_mode(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fail_cyclic: bool
+) -> None:
+    calls: list[int] = []
+
+    def run_task(task: RunTask) -> RunRecord:
+        if (
+            fail_cyclic
+            and isinstance(task.method, SearchOptions)
+            and task.method.start_kind is StartKind.CYCLIC
+            and task.request.seed == 42
+        ):
+            raise ValueError("bad start")
+        return execute(task)
+
+    def run_batch(tasks: tuple[RunTask, ...], *, workers: int) -> batch.BatchResult:
+        calls.append(workers)
+        return batch.run_batch(tasks, execute_task=run_task)
+
+    monkeypatch.setattr(bench_starts, "run_batch", run_batch)
+    if fail_cyclic:
+        with pytest.raises(RuntimeError, match="cyclic: 1/2 runs failed: seed=42: bad start"):
+            bench_starts.run_sweep(1, 2, 1, workers=4)
+    else:
+        records = bench_starts.run_sweep(1, 2, 1, workers=4)
+        assert [record.result.request.seed for record in records] == [42, 43, 42, 43]
+        assert [record.method for record in records] == [
+            SearchOptions(SearchConfig(targeted_escape=False), kind)
+            for kind in (StartKind.RANDOM, StartKind.CYCLIC)
+            for _ in range(2)
+        ]
+
+    assert calls == [4]
+    assert "random: n=1 2/2 solved" in capsys.readouterr().out
 
 
 def test_execute_single_smoke() -> None:
