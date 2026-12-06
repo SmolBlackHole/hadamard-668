@@ -46,8 +46,19 @@ preserve the exact constructions and existing SQLite format.
       sweep, Paley 208 and the database audit with the wheel's `hadamard`
       package extracted without the historical `src` package.
 
+## 4. Remove the historical source tree (complete)
+
+- [x] Remove the legacy solver, its dedicated tests, and its order-160
+      regression. Retain the rewrite's tests using fixed inputs and independent
+      checks.
+- [x] Retain database migration, solution catalog generation, start benchmarks
+      and quality tooling. Remove the old Q=1 diagnostic and ablation runner.
+- [x] Build the wheel and source archive without the legacy modules. Pass 81
+      tests on Python 3.11 and 3.15. Run the fixed 668 reference, a two-worker
+      sweep, Paley 208, migration, catalog export, and audit outside the checkout.
+
 ## Research backlog
 
 Keep the independent bitmask audit, GF(2) parity repair, neighborhood design,
-and polar scoring out of the cutover. Use the existing solver as the reference
-when opening the research work.
+and polar scoring out of the cutover. Use commit `cb3a4a1` for direct
+comparisons with the historical solver.

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from hadamard.models import SearchConfig, SolveRequest
+from hadamard.negacyclic_gs4.construction import paley_ng_sequences
+from hadamard.solution_analysis import FEATURE_VERSION, analyze_solution_database, solution_features
+from hadamard.storage import save_runs
+from hadamard.workflow import RunTask, Strategy, execute
 from scripts.analyze_solutions import main as analyze_main
-from src.models import RunResult, SearchStats
-from src.output import save_run
-from src.solution_analysis import FEATURE_VERSION, analyze_solution_database, solution_features
 
 
 def test_solution_features_for_order_four() -> None:
@@ -30,32 +33,28 @@ def test_solution_features_for_order_four() -> None:
 def test_analysis_persists_versioned_features_and_catalog(tmp_path: Path) -> None:
     database = tmp_path / "runs.db"
     output = tmp_path / "catalog.json"
-    save_run(
-        database,
-        RunResult(
-            strategy="gs4",
-            n=1,
-            seed=1,
-            sequences=np.ones((4, 1), dtype=np.int8),
-            energy=0,
-            candidate_evals=0,
-            elapsed_seconds=0.0,
-            stats=SearchStats(),
-            verified=True,
-        ),
-    )
+    run = execute(RunTask(Strategy.PALEY_NG, SolveRequest(4, 1, 1), SearchConfig()))
+    save_runs(database, [run])
 
     result = analyze_solution_database(database, output)
 
     assert result["valid_solutions"] == 1
-    assert json.loads(output.read_text(encoding="utf-8"))["feature_version"] == FEATURE_VERSION
-    with sqlite3.connect(database) as connection:
+    assert json.loads(output.read_text(encoding="utf-8")) == result
+    assert result["feature_version"] == FEATURE_VERSION
+    assert result["by_n"]["4"]["paley_orbit"] == 1
+    with closing(sqlite3.connect(database)) as connection:
         row = connection.execute(
             "SELECT feature_version, features_json FROM solution_features"
         ).fetchone()
     assert row is not None
     assert row[0] == FEATURE_VERSION
-    assert json.loads(row[1])["strong_split"]
+    features = result["solutions"][0]["features"]
+    assert json.loads(row[1]) == features
+    assert features == solution_features(paley_ng_sequences(4))
+    assert features["neighbor_q_histogram"] == {"0": 8, "1": 8}
+    assert features["pair_separator_norms_full"] == [0, 0, 32]
+    assert features["quick_orbit_size"] == 24_576
+    assert features["quick_orbit_stabilizer"] == 64
 
 
 def test_analysis_cli_does_not_replace_catalog_without_database(
@@ -70,3 +69,15 @@ def test_analysis_cli_does_not_replace_catalog_without_database(
     assert error.value.code == 2
     assert "database does not exist" in capsys.readouterr().err
     assert not output.exists()
+
+
+def test_analysis_cannot_replace_the_database(tmp_path: Path) -> None:
+    db_path = tmp_path / "runs.db"
+    run = execute(RunTask(Strategy.PALEY_NG, SolveRequest(4, 1, 1), SearchConfig()))
+    save_runs(db_path, [run])
+    original = db_path.read_bytes()
+
+    with pytest.raises(ValueError, match="catalog output must differ"):
+        analyze_solution_database(db_path, tmp_path / "." / "runs.db")
+
+    assert db_path.read_bytes() == original

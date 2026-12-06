@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 
 from hadamard.models import SequenceArray
+from hadamard.negacyclic_gs4.construction import build_gs4
 from hadamard.negacyclic_gs4.escape import targeted_columns
 from hadamard.negacyclic_gs4.tracker import NegacyclicTracker, _squared_residual_norm
-from src.builder import build_gs4
 
 
 def _matrix_energy(sequences: SequenceArray) -> int:

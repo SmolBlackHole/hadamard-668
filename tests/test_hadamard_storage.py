@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
+from base64 import b64encode
 from contextlib import closing
 from dataclasses import asdict
+from hashlib import sha256
+from json import loads
 from pathlib import Path
 
 import numpy as np
@@ -12,10 +15,8 @@ import pytest
 
 from hadamard.models import SearchConfig, SolveRequest, SolveResult
 from hadamard.monitoring import RunMetrics
-from hadamard.storage import audit_database, save_runs
+from hadamard.storage import audit_database, migrate_database, save_runs
 from hadamard.workflow import RunRecord, RunTask, Strategy
-from src.models import RunResult, SearchStats
-from src.output import load_runs, save_run
 
 
 def _record(seed: int, sign: int = 1) -> RunRecord:
@@ -26,53 +27,92 @@ def _record(seed: int, sign: int = 1) -> RunRecord:
     return RunRecord(task, result, RunMetrics(greedy_moves=3, greedy_candidate_evals=5))
 
 
-def test_existing_database_and_legacy_reader(tmp_path: Path) -> None:
+def _create_pre_identity_archive(path: Path) -> None:
+    columns = """
+        id INTEGER PRIMARY KEY,
+        strategy TEXT NOT NULL,
+        n INTEGER NOT NULL,
+        seed INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        seqs_b64 TEXT NOT NULL,
+        energy INTEGER NOT NULL DEFAULT 0,
+        solver_e INTEGER NOT NULL DEFAULT 0,
+        elapsed_s REAL NOT NULL DEFAULT 0,
+        iterations INTEGER NOT NULL DEFAULT 0,
+        class_hash TEXT,
+        stats_json TEXT
+    """
+    payload = bytes([1, 1, 1, 1])
+    digest = sha256(payload).hexdigest()
+    encoded = b64encode(payload).decode("ascii")
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(f"CREATE TABLE runs ({columns}, solved INTEGER NOT NULL)")
+        connection.execute(f"CREATE TABLE solutions ({columns}, UNIQUE (sha256))")
+        connection.execute(
+            "INSERT INTO runs (strategy, n, seed, sha256, seqs_b64, solved, stats_json) "
+            "VALUES ('gs4', 1, 1, ?, ?, 1, '{\"stats_schema_version\": 2}')",
+            (digest, encoded),
+        )
+        connection.execute(
+            "INSERT INTO solutions (strategy, n, seed, sha256, seqs_b64, class_hash) "
+            "VALUES ('gs4', 1, 1, ?, ?, 'old-class')",
+            (digest, encoded),
+        )
+        connection.execute(
+            "INSERT INTO solutions (strategy, n, seed, sha256, seqs_b64, class_hash) "
+            "VALUES ('gs4', 1, 9, ?, 'AAAAAA==', 'bad-state')",
+            (sha256(bytes(4)).hexdigest(),),
+        )
+
+
+def test_migrate_pre_identity_database_and_append_new_runs(tmp_path: Path) -> None:
     path = tmp_path / "history.db"
-    save_run(
-        path,
-        RunResult(
-            strategy="gs4",
-            n=1,
-            seed=1,
-            sequences=np.ones((4, 1), dtype=np.int8),
-            energy=0,
-            candidate_evals=0,
-            elapsed_seconds=0.0,
-            stats=SearchStats(),
-            verified=True,
-        ),
-    )
+    _create_pre_identity_archive(path)
+
+    migration = migrate_database(path)
+    assert (migration.checked, migration.valid, migration.quarantined) == (3, 2, 1)
     before_audit = path.read_bytes()
     report = audit_database(path)
-    assert report.ok and report.checked == report.valid == 2
+    assert report == migration and report.ok
     assert path.read_bytes() == before_audit
+    assert migrate_database(path) == migration
 
-    with closing(sqlite3.connect(path)) as connection, connection:
-        for table in ("runs", "solutions"):
-            connection.execute(f"ALTER TABLE {table} DROP COLUMN candidate_budget")
+    with closing(sqlite3.connect(path)) as connection:
+        rejected = connection.execute(
+            "SELECT seqs_b64, class_hash, valid, validation_error FROM solutions WHERE seed=9"
+        ).fetchone()
+    assert rejected == ("AAAAAA==", "bad-state", 0, "GS4 state must contain only -1 and 1")
 
     first, second = _record(2), _record(3, -1)
     save_runs(path, [first, second])
-    archived, same, other = load_runs(path)["gs4"]["1"]
+    with closing(sqlite3.connect(path)) as connection:
+        connection.row_factory = sqlite3.Row
+        archived, same, other = connection.execute("SELECT * FROM runs ORDER BY id").fetchall()
+        solution_seeds = connection.execute(
+            "SELECT seed FROM solutions WHERE valid=1 ORDER BY id"
+        ).fetchall()
+
     assert [row["seed"] for row in (archived, same, other)] == [1, 2, 3]
+    assert loads(archived["stats_json"]) == {"stats_schema_version": 2}
     assert archived["candidate_budget"] is None
     assert same["candidate_budget"] == 17
     assert same["candidate_evals"] == 5
     assert same["elapsed_s"] == 1.235
     assert same["construction"] == "random"
-    assert same["solver_config"] == asdict(first.task.config)
-    assert same["stats"] == first.metrics.to_dict()
+    assert loads(same["solver_config_json"]) == asdict(first.task.config)
+    assert loads(same["stats_json"]) == first.metrics.to_dict()
     assert same["solved"] and same["valid"]
     assert same["seqs_b64"] == archived["seqs_b64"]
     assert same["sha256"] == same["validation_hash"] == archived["sha256"]
     assert other["sha256"] != same["sha256"]
-    assert other["class"] == other["orbit_hash"] == same["orbit_hash"] == archived["orbit_hash"]
+    assert (
+        other["class_hash"] == other["orbit_hash"] == same["orbit_hash"] == archived["orbit_hash"]
+    )
     assert other["canonicalizer"] == "gs4-quick-orbit-v1"
-    with closing(sqlite3.connect(path)) as connection:
-        solution_seeds = connection.execute("SELECT seed FROM solutions ORDER BY id").fetchall()
-    assert solution_seeds == [(1,), (3,)]
+    assert [row["seed"] for row in solution_seeds] == [1, 3]
     report = audit_database(path)
-    assert report.ok and report.checked == report.valid == 5
+    assert report.ok
+    assert (report.checked, report.valid, report.quarantined) == (6, 5, 1)
 
 
 def test_audit_reports_malformed_rows_and_known_quarantine(tmp_path: Path) -> None:
@@ -116,7 +156,8 @@ def test_callback_failure_respects_transaction_boundary(
     def progress(saved: int, total: int) -> None:
         assert total == 2
         if saved == fail_after:
-            assert len(load_runs(path).get("gs4", {}).get("1", [])) == stored
+            with closing(sqlite3.connect(path)) as connection:
+                assert connection.execute("SELECT COUNT(*) FROM runs").fetchone() == (stored,)
             raise failure
 
     with pytest.raises(RuntimeError, match="progress callback failed") as raised:

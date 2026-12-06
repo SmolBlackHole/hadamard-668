@@ -178,7 +178,7 @@ existing version 2 records remain readable in the same SQLite tables.
 
 ## Statistics schema v2
 
-The historical workflow writes `stats_json.stats_schema_version = 2`.
+The historical workflow at `cb3a4a1` wrote `stats_json.stats_schema_version = 2`.
 These records separate work, accepted transitions, and solution origin.
 
 | Group | Fields |
@@ -210,25 +210,20 @@ is not a single topological edge in the state space.
 
 ## Ablations
 
-`scripts.ablation` compares reference solver configurations using the same
-seeds and candidate budget. Before its first measurement, each worker performs
-an untimed warm-up of 10,000 candidate evaluations to keep Numba compilation
-out of the comparison.
+Use separate sweeps with the same seeds, candidate budget and worker count to
+compare solver settings. For example, run targeted escape with and without
+`--no-targeted-escape`:
 
 ```bash
-python -m scripts.ablation --targeted --n 43 --n 47 --n 51 \
-  --seeds 50 --candidate-budget 6000000 --workers 8 \
-  --output runs/targeted-ablation.json
+python -m hadamard --sweep gs4 43 47 51 --seed 0 --seeds 50 \
+  --candidate-budget 6000000 --workers 8 --output runs/targeted.db
+python -m hadamard --sweep gs4 43 47 51 --seed 0 --seeds 50 \
+  --candidate-budget 6000000 --workers 8 --no-targeted-escape \
+  --output runs/no-targeted.db
 ```
 
-The handoff from greedy search to escape can be tested separately with
-identical seeds:
-
-```bash
-python -m scripts.ablation --qwindow --n 52 --seeds 1000 \
-  --candidate-budget 6000000 --workers 12 \
-  --output runs/qwindow-n52-1k-6m.json
-```
+For older experiments on the Q handoff, the original ablation runner is
+available at commit `cb3a4a1`.
 
 The primary comparison metrics are:
 

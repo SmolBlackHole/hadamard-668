@@ -13,10 +13,8 @@ found by search.
   - [Contents](#contents)
   - [Strategies](#strategies)
   - [Paley/Ito path](#paleyito-path)
-  - [Turyn product](#turyn-product)
-  - [Golay-2 doubling](#golay-2-doubling)
-  - [The construct dispatcher](#the-construct-dispatcher)
-  - [Recursive budget limitation](#recursive-budget-limitation)
+  - [Historical product constructions](#historical-product-constructions)
+    - [Recursive budget limitation](#recursive-budget-limitation)
   - [Verification](#verification)
   - [References](#references)
 
@@ -60,7 +58,11 @@ python run.py --strategy paley-ng --order 208 --no-output
 The implementation supports only the prime case `p = 2n - 1`. General prime
 powers are not implemented.
 
-## Turyn product
+## Historical product constructions
+
+Commit `cb3a4a1` contains the experimental Turyn product and Golay-2 doubling.
+The historical `construct` strategy tried direct Paley/Ito, doubled a solution
+from half the sequence length when possible, and otherwise ran GS4 search.
 
 Let `(g, h)` be an ordinary Golay pair and `(c, d)` a suitable negaperiodic
 pair. With
@@ -71,7 +73,7 @@ g_+ = \frac{g+h}{2},
 g_- = \frac{g-h}{2}
 ```
 
-`turyn_pair()` computes
+The Turyn product computes
 
 ```math
 e = c\otimes g_+ + d^R\otimes g_-,
@@ -81,17 +83,8 @@ e = c\otimes g_+ + d^R\otimes g_-,
 f = d\otimes g_+ - c^R\otimes g_-.
 ```
 
-`turyn_gs4()` applies the same factor separately to the pairs `(a, b)` and
-`(c, d)` of a GS4 tuple.
-
-The generic functions check the shape and binary output. They do not prove
-that the first factor is a Golay pair or that the input tuple is a GS4
-solution. The caller is responsible for these mathematical preconditions.
-The pipeline fully verifies the resulting tuple afterward.
-
-## Golay-2 doubling
-
-`double_gs4()` uses the fixed Golay pair
+Golay-2 doubling applies the same factor to both pairs of a GS4 tuple. It uses
+the fixed Golay pair
 
 ```math
 g=(1,-1),
@@ -99,53 +92,13 @@ g=(1,-1),
 h=(1,1).
 ```
 
-This turns a GS4 solution of length `n` into a GS4 solution of length `2n`.
-The tests specifically check the lift from `n = 52` to `n = 104`.
+The resulting GS4 solution has length `2n` for an input of length `n`.
 
-## The construct dispatcher
+### Recursive budget limitation
 
-`construct` is part of the historical `src.pipeline` workflow. The production
-CLI exposes direct search and the Paley/Ito reference.
-
-```mermaid
-flowchart TD
-    Start["construct for length n"] --> Paley{"n even and 2n-1 prime?"}
-    Paley -->|yes| Direct["Construct Paley/Ito pair"]
-    Direct --> Verify["Fully verify candidate"]
-    Paley -->|no| Even{"n even?"}
-    Even -->|no| Search["GS4 search at n"]
-    Even -->|yes| Half["construct for n/2"]
-    Half --> Solved{"Base solved?"}
-    Solved -->|yes| Double["Golay-2 doubling"]
-    Double --> Verify
-    Solved -->|no| Search
-    Search --> Result["Return best search state"]
-    Verify --> Result
-```
-
-The dispatcher first tries the direct Paley/Ito path. If that does not apply
-and `n` is even, it recursively calls `construct(n/2)`. A solved base is
-doubled. Otherwise, unrestricted GS4 search starts at the original length.
-
-The following are not implemented:
-
-- A dispatcher covering general prime powers.
-- Automatic factorization using arbitrary Golay lengths.
-- Base-sequence, T-sequence, or TT solvers.
-- Automatic selection among multiple exact product constructions.
-
-## Recursive budget limitation
-
-Each recursive `execute()` call currently receives its own full candidate
-budget. If search at `n/2` fails and a new search then starts at `n`, the
-actual total work can exceed the budget specified for the outer run.
-The discarded base run is also excluded from the outer run's
-`RunResult.candidate_evals`.
-
-Consequently, candidate counts from `construct` runs with a failed base
-must not be compared with those from direct `gs4` runs. Direct Paley/Ito
-constructions and successful doublings correctly report zero work or the
-work of the solved base, respectively.
+Each recursive call in the historical dispatcher received the full candidate
+budget. When a base search failed and a search started at the original length,
+the reported candidate count omitted the work of the failed base search.
 
 ## Verification
 

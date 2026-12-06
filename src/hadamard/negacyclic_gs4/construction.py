@@ -33,12 +33,17 @@ def _prime_factors(value: int) -> list[int]:
     return factors
 
 
+def supports_paley_ng(n: int) -> bool:
+    """Return whether the prime-field Paley/Ito construction applies."""
+    return n > 0 and n % 2 == 0 and _is_prime(2 * n - 1)
+
+
 def paley_ng_sequences(n: int) -> SequenceArray:
     """Construct the Paley/Ito tuple (a, b, a, b) for even n with prime 2n-1."""
-    prime = 2 * n - 1
-    if n <= 0 or n % 2 or not _is_prime(prime):
+    if not supports_paley_ng(n):
         raise ValueError("Paley-NG requires even n with prime p=2n-1")
 
+    prime = 2 * n - 1
     field_order = prime * prime
     factors = _prime_factors(field_order - 1)
 

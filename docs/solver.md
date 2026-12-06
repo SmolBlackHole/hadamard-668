@@ -146,5 +146,4 @@ python run.py --sweep gs4 40 44 52 --seeds 100 --candidate-budget 6000000 --work
 python -m hadamard --order 208 --candidate-budget 6000000 --timings --trace-phases
 ```
 
-The historical `src.solver` path remains available to the reference scripts.
 See [Architecture](architecture.md) for the module boundaries.

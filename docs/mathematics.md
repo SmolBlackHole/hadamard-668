@@ -57,7 +57,7 @@ r_t = \sum_{s=1}^{4}\mathrm{NAF}_{x^{(s)}}(t),
 ## GS4 matrix and Hadamard condition
 
 The four sequences define the negacyclic matrices $A,B,C,D$. Using the
-backward identity matrix $J$, `src/builder.py` constructs
+backward identity matrix $J$, `build_gs4()` constructs
 
 ```math
 H =
@@ -77,7 +77,7 @@ HH^T = 4nI
 r_t = 0 \quad \text{for } 1 \le t \lt n.
 ```
 
-`src/verify.py` checks the residual equations independently of the tracker.
+`verify_gs4_sequences()` checks the residual equations independently of the tracker.
 For a zero-energy candidate found through the pipeline, the full GS4 matrix
 is also built and checked by a pure-Python row audit.
 
@@ -163,7 +163,7 @@ E=0 \iff Q=0 \iff u=0 \iff HH^T=4nI.
 ```
 
 This identity is checked against the fully constructed Gram matrix in
-`tests/test_tracker.py` and `tests/test_properties.py`.
+`tests/test_hadamard_tracker.py`.
 
 ## Single-flip operator
 
@@ -297,8 +297,8 @@ we have
 \lVert F_D\rVert_F^2=4(n-4)Q+8a^2.
 ```
 
-These identities are covered by regression tests in `tests/test_tracker.py`.
-The same tests include two states with identical $u$ and $D^TD$ but different
+The historical tests at commit `cb3a4a1` include two states with identical
+$u$ and $D^TD$ but different
 numbers of single flips that immediately solve the problem. A frame potential
 therefore does not provide an additional navigation metric.
 
@@ -333,9 +333,8 @@ and hence
 Q=\frac1{32}\sum_{t=1}^{h-1}|C_t|^2.
 ```
 
-This representation is exact and checked in `tests/test_tracker.py`. The
-current solver does not use it. It halves the sequence length but removes
-no binary degrees of freedom.
+This representation halves the sequence length and preserves all binary
+degrees of freedom. The historical tests at `cb3a4a1` check the identity.
 
 ## What the model establishes
 
@@ -355,12 +354,9 @@ eventually finding a solution.
 
 | Claim | Implementation | Regression tests |
 | --- | --- | --- |
-| GS4 block matrix | `src/builder.py` | `tests/test_builders.py` |
-| Residual, `u`, `Q`, `E` | `src/tracker.py` | `tests/test_tracker.py`, `tests/test_properties.py` |
-| Single flips and multi-flips | `src/tracker.py` | `tests/test_tracker.py`, `tests/test_properties.py` |
-| Independent verification | `src/verify.py` | `tests/test_verify.py`, `tests/test_pipeline.py` |
-| Paley/Ito and doubling | `src/constructions.py` | `tests/test_pipeline.py` |
-| Half-length folding | No solver phase | `tests/test_tracker.py` |
+| GS4 block matrix and Paley/Ito | `hadamard.negacyclic_gs4.construction` | `tests/test_hadamard_math.py` |
+| Residual, exact energy and single flips | `hadamard.negacyclic_gs4.tracker` | `tests/test_hadamard_tracker.py` |
+| Independent verification | `hadamard.negacyclic_gs4.verification` | `tests/test_hadamard_math.py` |
 
 ## References
 

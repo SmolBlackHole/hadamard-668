@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from src.solution_analysis import analyze_solution_database
+from hadamard.solution_analysis import analyze_solution_database
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -25,7 +25,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not args.database.is_file():
         parser.error(f"database does not exist: {args.database}")
-    result = analyze_solution_database(args.database, args.output)
+    try:
+        result = analyze_solution_database(args.database, args.output)
+    except ValueError as error:
+        parser.error(str(error))
     print(f"{result['valid_solutions']} valid solutions, {result['quick_orbits']} quick orbits")
     print(f"Catalog: {args.output}")
 

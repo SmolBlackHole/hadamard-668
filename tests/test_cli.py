@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
+from contextlib import closing
 from pathlib import Path
 from typing import Self
 
@@ -88,7 +89,7 @@ def test_parallel_sweep_persists_rewrite_results_and_audits_them(tmp_path: Path)
     assert result.returncode == 0, result.stderr
     assert "DB audit: 8/8 valid" in result.stdout
 
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db)) as connection:
         rows = connection.execute(
             "SELECT n, seed, candidate_evals, stats_json FROM runs ORDER BY id"
         ).fetchall()

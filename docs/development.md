@@ -94,16 +94,11 @@ the remote jobs have passed; inspect their actual results on GitHub.
 
 | Command | Purpose |
 | --- | --- |
-| `python -m scripts.ablation --help` | Paired comparisons of solver configurations |
 | `python -m scripts.analyze_solutions --help` | Generate a catalog from an existing database |
 | `python -m scripts.migrate_database --help` | Migrate stored identities and audit the result |
-| `python -m scripts.q1_diagnosis --help` | Diagnose the local Q=1 landscape |
 | `python -m scripts.bench_starts` | Run the predefined random-versus-cyclic benchmark |
-| `python -m src.interleaver --check` | Sample the alternation identity |
-| `python -m src.deinterleaver --verify` | Check experimental deinterleaving round trips |
 
 The start benchmark runs a fixed, potentially expensive sweep. Inspect
 [`scripts/bench_starts.py`](../scripts/bench_starts.py) before running it.
-The interleaver and deinterleaver are standalone research programs, with their own
-construction implementations. They do not define the production acceptance path.
-Their numerical experiments are not proofs of the accompanying mathematical claims.
+Use [paired sweeps](experiments.md#ablations) to compare solver settings. The old
+ablation, Q=1 and interleaving experiments remain available at commit `cb3a4a1`.

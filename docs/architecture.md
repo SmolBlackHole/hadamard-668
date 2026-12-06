@@ -46,10 +46,10 @@ order-208 reference described in [Constructions](constructions.md).
 | `src/hadamard/monitoring.py` | Observer-based phase timings and run statistics |
 | `src/hadamard/negacyclic_gs4/` | GS4 starts, construction, independent verification, state identity, tracker and kernels |
 | `src/hadamard/storage.py` | SQLite run records, solution catalog and database audit |
+| `src/hadamard/solution_analysis.py` | Versioned structural features and JSON catalog export |
 
-The production workflow lives in `src/hadamard`. The top-level modules in
-`src/` belong to the historical comparison workflow and its research tools.
-See [Development](development.md#research-utilities) for those tools.
+The historical workflow and its experimental tools are available at commit
+`cb3a4a1`. See [Development](development.md#research-utilities) for current tools.
 
 ## Acceptance boundary
 

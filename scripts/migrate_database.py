@@ -5,8 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from src.output import migrate_database
-from src.verify import audit_database
+from hadamard.storage import audit_database, migrate_database
 
 
 def main() -> int:
