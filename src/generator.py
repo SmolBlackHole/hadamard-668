@@ -72,6 +72,8 @@ def _random_start(n: int, rng: np.random.Generator) -> Int8Array:
 
 def _cyclic_start(n: int, rng: np.random.Generator) -> Int8Array:
     base = rng.choice(np.array([-1, 1], dtype=np.int8), size=n)
+    if n == 1:
+        return np.full((4, n), base[0], dtype=np.int8)
     sequences = np.empty((4, n), dtype=np.int8)
     sequences[0] = base
     for index, shift in enumerate(rng.integers(1, n, size=3), 1):

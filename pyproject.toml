@@ -18,7 +18,8 @@ Repository = "https://github.com/SmolBlackHole/hadamard-668"
 Issues = "https://github.com/SmolBlackHole/hadamard-668/issues"
 
 [tool.setuptools]
-packages = ["src"]
+packages = ["src", "hadamard", "hadamard.negacyclic_gs4"]
+package-dir = { hadamard = "src/hadamard" }
 py-modules = ["run"]
 
 [project.optional-dependencies]
@@ -63,7 +64,7 @@ select = [
 ignore = ["E501", "E741", "C901", "PERF401", "B905", "D105", "D107"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["src"]
+known-first-party = ["src", "hadamard"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -78,6 +79,7 @@ skip-magic-trailing-comma = false
 
 [tool.pyright]
 include = ["src", "tests", "scripts", "run.py"]
+extraPaths = ["src"]
 exclude = [
     ".venv",
     ".venv-*",

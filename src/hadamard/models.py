@@ -1,0 +1,89 @@
+"""Requests, outcomes, and phase observations shared across search methods."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from math import isfinite
+
+import numpy as np
+import numpy.typing as npt
+
+SequenceArray = npt.NDArray[np.int8]
+
+
+@dataclass(frozen=True, slots=True)
+class SolveRequest:
+    """Describe one search with a fixed seed and a logical work limit."""
+
+    n: int
+    seed: int
+    candidate_budget: int
+
+    def __post_init__(self) -> None:
+        if self.n <= 0:
+            raise ValueError("sequence length must be positive")
+        if self.seed < 0:
+            raise ValueError("seed must be non-negative")
+        if self.candidate_budget <= 0:
+            raise ValueError("candidate budget must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class SearchConfig:
+    """Configure the first-improvement search and its escape moves."""
+
+    tabu_steps: int = 400
+    tabu_tenure: float = 5.0
+    tabu_decay: float = 0.7
+    tabu_noise: float = 0.2
+    qwindow_high: int = 9
+    kick: bool = True
+
+    def __post_init__(self) -> None:
+        if self.tabu_steps < 0 or self.qwindow_high < 0:
+            raise ValueError("Tabu steps and the low-score threshold must be non-negative")
+        if not isfinite(self.tabu_tenure) or self.tabu_tenure < 0:
+            raise ValueError("Tabu tenure must be finite and non-negative")
+        if not 0 <= self.tabu_decay <= 1:
+            raise ValueError("Tabu decay must be between zero and one")
+        if not isfinite(self.tabu_noise) or self.tabu_noise < 0:
+            raise ValueError("Tabu noise must be finite and non-negative")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SolveResult:
+    """Own the best sequence array and account for completed search work."""
+
+    request: SolveRequest
+    sequences: SequenceArray
+    energy: int
+    candidate_evals: int
+    elapsed_seconds: float
+    verified: bool
+
+    @property
+    def solved(self) -> bool:
+        """Return whether the best candidate passed independent verification."""
+        return self.energy == 0 and self.verified
+
+
+class Phase(StrEnum):
+    """Identify the completed search work in an observation."""
+
+    INITIALIZE = "initialize"
+    GREEDY = "greedy"
+    TABU = "tabu"
+    RANDOM_KICK = "random_kick"
+
+
+@dataclass(frozen=True, slots=True)
+class PhaseEvent:
+    """Describe an observed phase without exposing mutable solver state."""
+
+    phase: Phase
+    energy_before: int
+    energy_after: int
+    evaluations: int
+    accepted_moves: int
+    elapsed_seconds: float
