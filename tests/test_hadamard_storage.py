@@ -1,11 +1,8 @@
-"""Compatibility and transaction checks for the maintained SQLite boundary."""
-
-from __future__ import annotations
+"""Verify normalized snapshots, measured runs, and safe SQLite transactions."""
 
 import sqlite3
-from base64 import b64encode
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 from json import loads
 from pathlib import Path
@@ -15,7 +12,15 @@ import pytest
 
 from hadamard.models import SearchConfig, SolveRequest, SolveResult
 from hadamard.monitoring import RunMetrics
-from hadamard.storage import audit_database, migrate_database, save_runs
+from hadamard.storage import (
+    DatabaseFormatError,
+    audit_database,
+    check_database,
+    load_run_summaries,
+    load_valid_solutions,
+    save_runs,
+    write_database,
+)
 from hadamard.workflow import RunRecord, RunTask, SearchOptions, Strategy, execute
 
 
@@ -30,138 +35,160 @@ def _record(seed: int, sign: int = 1) -> RunRecord:
     )
 
 
-def _create_pre_identity_archive(path: Path) -> None:
-    columns = """
-        id INTEGER PRIMARY KEY,
-        strategy TEXT NOT NULL,
-        n INTEGER NOT NULL,
-        seed INTEGER NOT NULL,
-        sha256 TEXT NOT NULL,
-        seqs_b64 TEXT NOT NULL,
-        energy INTEGER NOT NULL DEFAULT 0,
-        solver_e INTEGER NOT NULL DEFAULT 0,
-        elapsed_s REAL NOT NULL DEFAULT 0,
-        iterations INTEGER NOT NULL DEFAULT 0,
-        class_hash TEXT,
-        stats_json TEXT
-    """
-    payload = bytes([1, 1, 1, 1])
-    digest = sha256(payload).hexdigest()
-    encoded = b64encode(payload).decode("ascii")
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute(f"CREATE TABLE runs ({columns}, solved INTEGER NOT NULL)")
-        connection.execute(f"CREATE TABLE solutions ({columns}, UNIQUE (sha256))")
-        connection.execute(
-            "INSERT INTO runs (strategy, n, seed, sha256, seqs_b64, solved, stats_json) "
-            "VALUES ('gs4', 1, 1, ?, ?, 1, '{\"stats_schema_version\": 2}')",
-            (digest, encoded),
-        )
-        connection.execute(
-            "INSERT INTO solutions (strategy, n, seed, sha256, seqs_b64, class_hash) "
-            "VALUES ('gs4', 1, 1, ?, ?, 'old-class')",
-            (digest, encoded),
-        )
-        connection.execute(
-            "INSERT INTO solutions (strategy, n, seed, sha256, seqs_b64, class_hash) "
-            "VALUES ('gs4', 1, 9, ?, 'AAAAAA==', 'bad-state')",
-            (sha256(bytes(4)).hexdigest(),),
-        )
-
-
-def test_migrate_pre_identity_database_and_append_new_runs(tmp_path: Path) -> None:
-    path = tmp_path / "history.db"
-    _create_pre_identity_archive(path)
-
-    migration = migrate_database(path)
-    assert (migration.checked, migration.valid, migration.quarantined) == (3, 2, 1)
-    before_audit = path.read_bytes()
-    report = audit_database(path)
-    assert report == migration and report.ok
-    assert path.read_bytes() == before_audit
-    assert migrate_database(path) == migration
+def test_repeated_runs_share_raw_snapshot_and_retain_separate_measurements(tmp_path: Path) -> None:
+    path = tmp_path / "runs.db"
+    first, second = _record(1), _record(2)
+    save_runs(path, [first], include_metrics=True)
+    save_runs(path, [second, _record(3, -1)])
 
     with closing(sqlite3.connect(path)) as connection:
-        rejected = connection.execute(
-            "SELECT seqs_b64, class_hash, valid, validation_error FROM solutions WHERE seed=9"
-        ).fetchone()
-    assert rejected == ("AAAAAA==", "bad-state", 0, "GS4 state must contain only -1 and 1")
-
-    first, second = _record(2), _record(3, -1)
-    save_runs(path, [first, second])
-    with closing(sqlite3.connect(path)) as connection:
-        connection.row_factory = sqlite3.Row
-        archived, same, other = connection.execute("SELECT * FROM runs ORDER BY id").fetchall()
-        solution_seeds = connection.execute(
-            "SELECT seed FROM solutions WHERE valid=1 ORDER BY id"
+        states = connection.execute(
+            "SELECT id, n, sequence_bytes, exact_hash FROM states ORDER BY id"
         ).fetchall()
+        runs = connection.execute(
+            """
+            SELECT state_id, seed, candidate_budget, candidate_evals, elapsed_s,
+                   start_kind, solver_config_json, stats_json FROM runs ORDER BY id
+            """
+        ).fetchall()
+    assert states == [
+        (1, 1, bytes([1] * 4), sha256(bytes([1] * 4)).hexdigest()),
+        (2, 1, bytes([255] * 4), sha256(bytes([255] * 4)).hexdigest()),
+    ]
+    assert [(row[0], row[1]) for row in runs] == [(1, 1), (1, 2), (2, 3)]
+    assert runs[0][2:6] == (17, 5, 1.23456, "random")
+    assert loads(runs[0][6]) == asdict(SearchConfig(tabu_steps=5))
+    assert loads(runs[0][7]) == first.metrics.to_dict()
+    assert runs[1][7] is None
 
-    assert [row["seed"] for row in (archived, same, other)] == [1, 2, 3]
-    assert loads(archived["stats_json"]) == {"stats_schema_version": 2}
-    assert archived["candidate_budget"] is None
-    assert same["candidate_budget"] == 17
-    assert same["candidate_evals"] == 5
-    assert same["elapsed_s"] == 1.235
-    assert same["construction"] == "random"
-    assert loads(same["solver_config_json"]) == asdict(SearchConfig(tabu_steps=5))
-    assert loads(same["stats_json"]) == first.metrics.to_dict()
-    assert same["solved"] and same["valid"]
-    assert same["seqs_b64"] == archived["seqs_b64"]
-    assert same["sha256"] == same["validation_hash"] == archived["sha256"]
-    assert other["sha256"] != same["sha256"]
-    assert (
-        other["class_hash"] == other["orbit_hash"] == same["orbit_hash"] == archived["orbit_hash"]
-    )
-    assert other["canonicalizer"] == "gs4-quick-orbit-v1"
-    assert [row["seed"] for row in solution_seeds] == [1, 3]
+    results = load_run_summaries(path, 1)
+    assert [(item.seed, item.solved, item.energy, item.elapsed_s) for item in results] == [
+        (1, True, 0, 1.23456),
+        (2, True, 0, 1.23456),
+        (3, True, 0, 1.23456),
+    ]
+    assert [(item.id, item.strategy, item.seed) for item in load_valid_solutions(path)] == [
+        (1, "gs4", 1),
+        (2, "gs4", 3),
+    ]
     report = audit_database(path)
-    assert report.ok
-    assert (report.checked, report.valid, report.quarantined) == (6, 5, 1)
+    assert report.ok and (report.checked, report.valid, report.quarantined) == (2, 2, 0)
 
 
-def test_paley_records_use_the_result_request_without_search_options(tmp_path: Path) -> None:
+def test_paley_records_only_provenance_used_by_the_exact_construction(tmp_path: Path) -> None:
     path = tmp_path / "runs.db"
     request = SolveRequest(n=4, seed=42, candidate_budget=17)
     save_runs(path, [execute(RunTask(request, Strategy.PALEY_NG))])
-    expected = ("paley-ng", request.n, request.seed, request.candidate_budget, None, None)
+    with closing(sqlite3.connect(path)) as connection:
+        row = connection.execute(
+            """
+            SELECT strategy, seed, candidate_budget, candidate_evals, start_kind, solver_config_json
+            FROM runs
+            """
+        ).fetchone()
+    assert row == ("paley-ng", None, None, 0, None, None)
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        ({"request": SolveRequest(n=2, seed=2, candidate_budget=17)}, "snapshot shape"),
+        ({"energy": 64, "verified": False}, "result energy"),
+        ({"candidate_evals": 18}, "candidate budget"),
+    ],
+)
+def test_invalid_result_is_rejected_before_writing(
+    tmp_path: Path, edit: dict[str, int | bool | SolveRequest], message: str
+) -> None:
+    path = tmp_path / "runs.db"
+    valid = _record(1)
+    bad = replace(valid, result=replace(valid.result, **edit))
+
+    with pytest.raises(ValueError, match=message):
+        save_runs(path, [valid, bad])
+
+    assert not path.exists()
+
+
+def test_corrupt_state_is_quarantined_when_rediscovered(tmp_path: Path) -> None:
+    path = tmp_path / "runs.db"
+    save_runs(path, [_record(1)])
+    damaged = bytes([0] * 4)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("UPDATE states SET sequence_bytes = ?", (damaged,))
+
+    before_audit = path.read_bytes()
+    report = audit_database(path)
+    assert not report.ok and report.checked == 1
+    assert report.failures == ("states id=1: GS4 state must contain only -1 and 1",)
+    assert path.read_bytes() == before_audit
+    with pytest.raises(ValueError, match="states id=1"):
+        load_valid_solutions(path)
+
+    save_runs(path, [_record(2), _record(3)])
 
     with closing(sqlite3.connect(path)) as connection:
-        for table in ("runs", "solutions"):
-            (row,) = connection.execute(
-                "SELECT strategy, n, seed, candidate_budget, construction, solver_config_json "
-                f"FROM {table}"
-            ).fetchall()
-            assert row == expected
+        states = connection.execute(
+            "SELECT id, sequence_bytes, quarantine_reason FROM states ORDER BY id"
+        ).fetchall()
+        references = connection.execute("SELECT state_id FROM runs ORDER BY id").fetchall()
+    assert states == [
+        (1, damaged, "GS4 state must contain only -1 and 1"),
+        (2, bytes([1] * 4), None),
+    ]
+    assert references == [(1,), (2,), (2,)]
+    assert [item.id for item in load_valid_solutions(path)] == [2]
+    report = audit_database(path)
+    assert report.ok and (report.checked, report.valid, report.quarantined) == (2, 1, 1)
 
 
-def test_audit_reports_malformed_rows_and_known_quarantine(tmp_path: Path) -> None:
+def test_foreign_keys_are_enforced_and_audited(tmp_path: Path) -> None:
     path = tmp_path / "runs.db"
-    save_runs(path, [_record(seed) for seed in range(4)])
+    save_runs(path, [_record(1)])
+
+    with (
+        pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"),
+        write_database(path) as connection,
+    ):
+        connection.execute("UPDATE runs SET state_id = 99")
+
+    # A connection from another application can bypass foreign key enforcement.
     with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("UPDATE runs SET n = 1.5 WHERE seed = 1")
-        connection.execute("UPDATE runs SET solved = 'broken' WHERE seed = 2")
-        connection.execute(
-            "UPDATE runs SET seqs_b64 = ?, valid = 0, validation_error = ? WHERE seed = 3",
-            (b"broken", "invalid base64 payload"),
-        )
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("UPDATE runs SET state_id = 99")
 
-    progress: list[tuple[int, int]] = []
-    report = audit_database(path, lambda checked, total: progress.append((checked, total)))
-    assert (report.checked, report.valid, report.quarantined) == (5, 2, 1)
-    assert not report.ok
-    assert report.failures == (
-        "runs id=2 gs4 n=1.5 seed=1: invalid sequence length",
-        "runs id=3 gs4 n=1 seed=2: invalid solved flag",
-    )
-    assert progress == [(checked, 5) for checked in range(1, 6)]
-
-
-def test_missing_database_is_left_untouched(tmp_path: Path) -> None:
-    path = tmp_path / "missing.db"
-    save_runs(path, [])
     report = audit_database(path)
     assert not report.ok
-    assert (report.checked, report.valid, report.quarantined, report.failures) == (0, 0, 0, ())
+    assert report.failures == ("runs id=1: missing reference to states",)
+
+
+def test_missing_database_is_left_untouched_until_a_write(tmp_path: Path) -> None:
+    path = tmp_path / "missing.db"
+    save_runs(path, [])
+    for read in (check_database, audit_database):
+        with pytest.raises(FileNotFoundError, match="database does not exist"):
+            read(path)
     assert not path.exists()
+
+    with write_database(path):
+        pass
+    check_database(path)
+    report = audit_database(path)
+    assert report.ok and report.checked == 0
+
+
+def test_foreign_database_is_rejected_without_changes(tmp_path: Path) -> None:
+    path = tmp_path / "foreign.db"
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    original = path.read_bytes()
+
+    with pytest.raises(DatabaseFormatError, match="expected a Hadamard states database"):
+        check_database(path)
+    with pytest.raises(DatabaseFormatError, match="expected a Hadamard states database"):
+        save_runs(path, [_record(1)])
+
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize(("fail_after", "stored"), [(1, 0), (2, 2)])
@@ -169,6 +196,8 @@ def test_callback_failure_respects_transaction_boundary(
     tmp_path: Path, fail_after: int, stored: int
 ) -> None:
     path = tmp_path / "runs.db"
+    with write_database(path):
+        pass
     failure = RuntimeError("progress callback failed")
 
     def progress(saved: int, total: int) -> None:
@@ -183,4 +212,4 @@ def test_callback_failure_respects_transaction_boundary(
     assert raised.value is failure
     with closing(sqlite3.connect(path)) as connection:
         assert connection.execute("SELECT COUNT(*) FROM runs").fetchone() == (stored,)
-        assert connection.execute("SELECT COUNT(*) FROM solutions").fetchone() == (int(stored > 0),)
+        assert connection.execute("SELECT COUNT(*) FROM states").fetchone() == (int(stored > 0),)

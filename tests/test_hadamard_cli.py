@@ -127,7 +127,7 @@ def test_installed_cli_runs_paley_and_audits_the_database(tmp_path: Path) -> Non
 
     audit = _run_cli(tmp_path, "--check", str(db))
     assert audit.returncode == 0, audit.stderr
-    assert "3/3 valid, 0 quarantined" in audit.stdout
+    assert "1/1 states valid, 0 quarantined" in audit.stdout
 
 
 @pytest.mark.parametrize(

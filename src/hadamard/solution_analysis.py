@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+from base64 import b64encode
 from collections import Counter, defaultdict
-from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
 from statistics import median
@@ -17,7 +17,7 @@ from .models import SequenceArray
 from .negacyclic_gs4.construction import paley_ng_sequences, supports_paley_ng
 from .negacyclic_gs4.identity import identify_state, quick_orbit_size
 from .negacyclic_gs4.tracker import NegacyclicTracker
-from .storage import SolutionMetadata, load_valid_solutions, store_solution_features
+from .storage import load_valid_solutions
 
 FEATURE_VERSION = "gs4-solution-features-v1"
 
@@ -43,9 +43,16 @@ class SolutionFeatures(TypedDict):
     paley_orbit: bool
 
 
-class CatalogEntry(SolutionMetadata):
-    """Solution metadata and features published in the catalog."""
+class CatalogEntry(TypedDict):
+    """Verified state, first run if known, and derived features."""
 
+    id: int
+    strategy: str | None
+    n: int
+    seed: int | None
+    validation_hash: str
+    orbit_hash: str
+    seqs_b64: str
     features: SolutionFeatures
 
 
@@ -86,6 +93,10 @@ def _paley_orbit(n: int) -> str | None:
 
 def solution_features(sequences: SequenceArray) -> SolutionFeatures:
     """Compute structural features for a tuple already verified as a solution."""
+    return _solution_features(sequences, identify_state(sequences).orbit_hash)
+
+
+def _solution_features(sequences: SequenceArray, orbit_hash: str) -> SolutionFeatures:
     tracker = NegacyclicTracker(sequences)
     n = sequences.shape[1]
     nafs = [_naf(row) for row in sequences]
@@ -116,7 +127,7 @@ def solution_features(sequences: SequenceArray) -> SolutionFeatures:
         "neighbor_q_histogram": {str(q): count for q, count in sorted(q_counts.items())},
         "quick_orbit_size": orbit_size,
         "quick_orbit_stabilizer": 24 * (4 * n) ** 4 // orbit_size,
-        "paley_orbit": identify_state(sequences).orbit_hash == _paley_orbit(n),
+        "paley_orbit": orbit_hash == _paley_orbit(n),
     }
 
 
@@ -135,7 +146,7 @@ def _summarize(entries: list[CatalogEntry]) -> CatalogSummary:
 
 
 def analyze_solution_database(db_path: Path, output: Path) -> SolutionCatalog:
-    """Persist features for valid solutions and atomically replace the JSON snapshot.
+    """Export features for verified states without writing to the database.
 
     Raises:
         FileNotFoundError: If the input database is missing.
@@ -146,14 +157,21 @@ def analyze_solution_database(db_path: Path, output: Path) -> SolutionCatalog:
 
     entries: list[CatalogEntry] = []
     by_length: dict[int, list[CatalogEntry]] = defaultdict(list)
-    stored: list[tuple[int, Mapping[str, object]]] = []
     for record in load_valid_solutions(db_path):
-        features = solution_features(record.sequences)
-        entry: CatalogEntry = {**record.metadata, "features": features}
+        sequences = np.frombuffer(record.sequence_bytes, dtype=np.int8).reshape(4, record.n)
+        orbit_hash = identify_state(sequences).orbit_hash
+        entry: CatalogEntry = {
+            "id": record.id,
+            "strategy": record.strategy,
+            "n": record.n,
+            "seed": record.seed,
+            "validation_hash": record.exact_hash,
+            "orbit_hash": orbit_hash,
+            "seqs_b64": b64encode(record.sequence_bytes).decode("ascii"),
+            "features": _solution_features(sequences, orbit_hash),
+        }
         entries.append(entry)
         by_length[entry["n"]].append(entry)
-        stored.append((entry["id"], features))
-    store_solution_features(db_path, FEATURE_VERSION, stored)
 
     payload: SolutionCatalog = {
         "feature_version": FEATURE_VERSION,

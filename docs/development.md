@@ -95,7 +95,7 @@ the remote jobs have passed; inspect their actual results on GitHub.
 | Command | Purpose |
 | --- | --- |
 | `python -m scripts.analyze_solutions --help` | Generate a catalog from an existing database |
-| `python -m scripts.migrate_database --help` | Migrate stored identities and audit the result |
+| `python -m scripts.migrate_database --help` | Import an older SQLite archive into a fresh database |
 | `python -m scripts.bench_starts` | Run the predefined random-versus-cyclic benchmark |
 
 The start benchmark runs a fixed, potentially expensive sweep. Inspect

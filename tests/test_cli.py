@@ -70,7 +70,7 @@ def test_recursive_construct_is_outside_the_production_cli() -> None:
     assert "invalid choice" in result.stderr
 
 
-def test_parallel_sweep_persists_rewrite_results_and_audits_them(tmp_path: Path) -> None:
+def test_parallel_sweep_saves_runs_with_optional_phase_metrics(tmp_path: Path) -> None:
     db = tmp_path / "sweep.db"
     result = _run_cli(
         "--sweep",
@@ -88,11 +88,12 @@ def test_parallel_sweep_persists_rewrite_results_and_audits_them(tmp_path: Path)
         str(db),
     )
     assert result.returncode == 0, result.stderr
-    assert "DB audit: 8/8 valid" in result.stdout
+    assert "Auditing database" not in result.stdout
 
     with closing(sqlite3.connect(db)) as connection:
         rows = connection.execute(
-            "SELECT n, seed, candidate_evals, stats_json FROM runs ORDER BY id"
+            "SELECT states.n, runs.seed, runs.candidate_evals, runs.stats_json "
+            "FROM runs JOIN states ON states.id = runs.state_id ORDER BY runs.id"
         ).fetchall()
     assert [(n, seed) for n, seed, _, _ in rows] == [(1, 42), (1, 43), (17, 42), (17, 43)]
     assert rows[2][2] == 6_948
@@ -100,10 +101,13 @@ def test_parallel_sweep_persists_rewrite_results_and_audits_them(tmp_path: Path)
         stats = json.loads(stats_json)
         assert stats["stats_schema_version"] == 3
         assert sum(event["evaluations"] for event in stats["phase_events"]) == evaluations
+    audit = _run_cli("--check", str(db))
+    assert audit.returncode == 0, audit.stderr
+    assert "states valid, 0 quarantined" in audit.stdout
 
 
 @pytest.mark.parametrize("workers", [1, 2])
-def test_sweep_reports_partial_failure_and_audits_saved_successes(
+def test_sweep_reports_partial_failure_and_keeps_saved_successes(
     tmp_path: Path, workers: int
 ) -> None:
     db = tmp_path / "partial.db"
@@ -125,13 +129,31 @@ def test_sweep_reports_partial_failure_and_audits_saved_successes(
     assert result.returncode == 1, result.stderr
     assert "n=3 seed=42 FAILED:" in result.stdout
     assert "1/2 runs failed." in result.stdout
-    assert "DB audit: 2/2 valid" in result.stdout
     assert "start=" not in result.stdout
     with closing(sqlite3.connect(db)) as connection:
         rows = connection.execute(
-            "SELECT n, seed, solved, construction, solver_config_json FROM runs"
+            "SELECT states.n, runs.seed, states.verified, runs.start_kind, "
+            "runs.solver_config_json, runs.stats_json "
+            "FROM runs JOIN states ON states.id = runs.state_id"
         ).fetchall()
-    assert rows == [(2, 42, 1, None, None)]
+    assert rows == [(2, None, 1, None, None, None)]
+    audit = _run_cli("--check", str(db))
+    assert audit.returncode == 0, audit.stderr
+    assert "1/1 states valid, 0 quarantined" in audit.stdout
+
+
+def test_legacy_or_foreign_output_is_rejected_before_solving(tmp_path: Path) -> None:
+    db = tmp_path / "foreign.db"
+    with closing(sqlite3.connect(db)) as connection:
+        connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    original = db.read_bytes()
+
+    result = _run_cli("--order", "4", "--output", str(db))
+
+    assert result.returncode == 1
+    assert "Database error:" in result.stderr
+    assert result.stdout == ""
+    assert db.read_bytes() == original
 
 
 def test_windows_worker_limit_uses_the_effective_worker_count(

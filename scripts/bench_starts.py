@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TypedDict
+
+from hadamard.storage import StoredRunSummary, load_run_summaries
 
 PROJ = Path(__file__).resolve().parent.parent
-
-
-class SweepEntry(TypedDict):
-    """Persisted outcome fields used by the start-state benchmark."""
-
-    seed: int
-    solved: bool
-    energy: int
-    elapsed_s: float
 
 
 def run_sweep(
@@ -29,7 +19,7 @@ def run_sweep(
     candidate_budget: int,
     extra_args: Sequence[str],
     label: str,
-) -> list[SweepEntry]:
+) -> list[StoredRunSummary]:
     """Run one isolated start-state sweep and remove its temporary database.
 
     Args:
@@ -63,30 +53,14 @@ def run_sweep(
             "8",
             "--output",
             str(out),
-            "--no-verify",
             *extra_args,
         ]
         subprocess.run(cmd, check=True, cwd=PROJ)
-        with closing(sqlite3.connect(out)) as con:
-            con.row_factory = sqlite3.Row
-            rows = con.execute(
-                "SELECT seed, solved, energy, elapsed_s FROM runs "
-                "WHERE strategy='gs4' AND n=? ORDER BY seed",
-                (n,),
-            ).fetchall()
+        entries = load_run_summaries(out, n)
 
-    entries = [
-        SweepEntry(
-            seed=int(row["seed"]),
-            solved=bool(row["solved"]),
-            energy=int(row["energy"]),
-            elapsed_s=float(row["elapsed_s"]),
-        )
-        for row in rows
-    ]
-    solved = sum(entry["solved"] for entry in entries)
-    best_energy = min((entry["energy"] for entry in entries), default=None)
-    total_seconds = sum(entry["elapsed_s"] for entry in entries)
+    solved = sum(entry.solved for entry in entries)
+    best_energy = min((entry.energy for entry in entries), default=None)
+    total_seconds = sum(entry.elapsed_s for entry in entries if entry.elapsed_s is not None)
     print(
         f"  {label}: n={n} {solved}/{len(entries)} solved "
         f"best_energy={best_energy} {total_seconds:.1f}s"

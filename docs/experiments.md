@@ -11,7 +11,7 @@ are not part of the canonical evidence.
 
 - [Experiments and data](#experiments-and-data)
   - [Contents](#contents)
-  - [Data layers](#data-layers)
+  - [Runs and states](#runs-and-states)
   - [State identities](#state-identities)
     - [Exact state](#exact-state)
     - [Quick orbit](#quick-orbit)
@@ -25,73 +25,57 @@ are not part of the canonical evidence.
   - [Local solution catalog](#local-solution-catalog)
   - [Database migration](#database-migration)
 
-## Data layers
+## Runs and states
 
-The local SQLite database separates three layers:
+The SQLite database records two kinds of data:
 
-- `runs` contains every saved final state, solved or unsolved;
-- `solutions` contains verified zero-energy states, deduplicated by the exact
-  payload hash;
-- `solution_features` contains recomputable features with an explicit feature
-  version.
+- `states` owns the raw `int8` sequences, their exact SHA-256 hash, energy and
+  verification status. It includes the best states from unsolved runs.
+- `runs` records the method, effective search options, code revision, measured
+  time and candidate evaluations. Each run references its best state.
 
 ```mermaid
 erDiagram
-    RUNS {
+    STATES ||--o{ RUNS : "best state"
+    STATES {
         int id PK
-        string strategy
         int n
-        int seed
-        boolean solved
-        boolean valid
+        blob sequence_bytes
+        string exact_hash
         int energy
-        int candidate_evals
-        int candidate_budget
-        string construction
-        string validation_hash
-        string orbit_hash
-        string canonical_b64
-        string solver_config_json
-        string stats_json
+        boolean verified
+        string quarantine_reason
     }
 
-    SOLUTIONS {
+    RUNS {
         int id PK
-        string sha256 UK
-        string validation_hash
-        string orbit_hash
-        string canonical_b64
-        int n
+        int state_id FK
+        string strategy
         int seed
-        int energy
-        boolean valid
+        int candidate_evals
+        int candidate_budget
+        float elapsed_s
+        string start_kind
+        string solver_config_json
         string code_revision
         string stats_json
     }
-
-    SOLUTION_FEATURES {
-        int solution_id PK, FK
-        string feature_version PK
-        string features_json
-        string computed_at
-    }
-
-    SOLUTIONS ||--o{ SOLUTION_FEATURES : has
 ```
 
-There is deliberately no foreign key between `runs` and `solutions`. An
-unsolved run is an experiment, but not a solution. A solved run can match an
-existing solution because the exact hash has a uniqueness constraint.
+When two runs reach the same snapshot, they keep separate measurements and
+reference the same state. The solution catalog reads verified states. A
+quarantined state remains available for inspection, and a valid rediscovery
+can be stored under the same exact hash.
 
 ## State identities
 
-Each stored state has two distinct identities.
+The database stores the exact identity. The catalog derives the quick orbit.
 
 ### Exact state
 
-`validation_hash` is the SHA-256 hash of the raw `(4, n)` bytes in `int8`
-format. It identifies one exact stored representative and provides an
-integrity check for `seqs_b64`.
+`exact_hash` is the SHA-256 hash of the raw `(4, n)` bytes in `int8` format.
+It identifies one exact stored representative and provides an integrity check
+for `sequence_bytes`. The catalog exports the digest as `validation_hash`.
 
 ### Quick orbit
 
@@ -105,49 +89,24 @@ The canonicalizer is named `gs4-quick-orbit-v1`. Decimation is not part of this
 equivalence relation. `orbit_hash` therefore does not fully classify all
 mathematically equivalent Hadamard matrices.
 
-`canonical_b64` stores the canonical representative without replacing the
-original payload.
-
-```mermaid
-flowchart TD
-    State["Four int8 sequences"] --> Raw["Raw bytes"]
-    Raw --> Validation["validation_hash"]
-    State --> Actions["Negashifts, reversals, permutation"]
-    Actions --> Canonical["Canonical representative"]
-    Canonical --> Orbit["orbit_hash"]
-    Canonical --> Payload["canonical_b64"]
-    Validation --> Record["SQLite record"]
-    Orbit --> Record
-    Payload --> Record
-```
-
 ## Persistence and verification
 
-`hadamard.storage.save_runs()` writes a batch in one transaction. It stores each
-`RunRecord` in `runs` and inserts verified solutions in `solutions` with
-`INSERT OR IGNORE`. The workflow checks the residual equations and the full
-matrix before accepting a solution.
+`hadamard.storage.save_runs()` prepares each snapshot and checks its length,
+alphabet and exact energy before writing. It resolves the state and inserts
+the run in one transaction. The workflow checks the residual equations and
+the full matrix before accepting a solution.
 
-For new rows, the legacy `sha256` column mirrors `validation_hash`. The
-existing uniqueness constraint remains on `sha256`.
-
-The recorded GS4 start kind and solver configuration describe heuristic runs.
-New exact Paley/Ito runs leave `construction` and `solver_config_json` empty.
-The stored strategy identifies the exact construction.
+Seed, candidate budget, start kind and solver configuration describe
+heuristic runs. For an exact Paley/Ito run, the strategy identifies the
+construction and the search options are empty.
 
 ```bash
 python run.py --check data/hadamard.db
 ```
 
-The database audit opens the file read-only and checks each record's:
-
-1. Base64 encoding and payload length;
-2. exact-state SHA-256 hash;
-3. canonical payload and quick orbit;
-4. GS4 residual equations, for rows stored as solved.
-
-The database audit does not rebuild the full `4n` matrix for every stored
-solution. That more expensive independent matrix audit belongs to the
+Saving a sweep validates the new results. Run `--check` for a read-only audit
+of stored state bytes, hashes, exact residual energy, and foreign keys. The
+full matrix check belongs to the
 [pipeline acceptance boundary](solver.md#pipeline-and-verification).
 
 ## Candidate evaluations
@@ -169,16 +128,18 @@ Historical results from the recursive `construct` strategy have a separate
 
 ## Statistics schema v3
 
-The production workflow writes `stats_json.stats_schema_version = 3`.
-Observers accumulate work, moves, and elapsed time from completed phases.
+With `--timings` or `--trace-phases`, the SQLite writer stores
+`stats_json.stats_schema_version = 3`. Observers accumulate work, moves, and
+elapsed time from completed phases. Runs always keep total candidate
+evaluations and elapsed time.
 The evaluation fields are `greedy_candidate_evals`, `tabu_candidate_evals`,
 `escape_candidate_evals`, and `quench_candidate_evals`. Their sum equals
 `total_candidate_evals` and the run's `candidate_evals` column. Targeted
 proposals count as escape work, and search inside them counts as quench work.
 
 `solve_phase` records the phase that reached zero energy. The exact Paley/Ito
-path records zero search evaluations. The version is stored with each run;
-existing version 2 records remain readable in the same SQLite tables.
+path records zero search evaluations. The version is stored with the optional
+statistics. A legacy import preserves existing version 2 statistics.
 
 ## Statistics schema v2
 
@@ -267,9 +228,10 @@ python -m scripts.analyze_solutions \
   --output runs/solution-catalog.json
 ```
 
-The catalog uses `gs4-solution-features-v1`. Its features include NAF
-signatures, pair separators, neighboring-Q histograms, symbol distributions,
-quick-orbit size, and membership in the implemented Paley orbit.
+The catalog opens the database read-only and computes
+`gs4-solution-features-v1` on demand. Its features include NAF signatures,
+pair separators, neighboring-Q histograms, symbol distributions, quick-orbit
+size, and membership in the implemented Paley orbit.
 
 The script refuses to run if the specified database is missing, preventing an
 accidental empty catalog from a missing input. Catalog counts and length
@@ -278,13 +240,14 @@ revision when reporting results.
 
 ## Database migration
 
-Archives created before the identity columns were introduced need a migration
-before the read-only audit can check them.
+Import a database from the previous `runs` and `solutions` layout into a new
+file:
 
 ```bash
-python -m scripts.migrate_database data/hadamard.db
+python -m scripts.migrate_database data/hadamard-legacy.db data/hadamard.db
 ```
 
-Migration writes missing identities and validation fields to an existing
-database. It is not a read-only audit. Copy any database that cannot be
-reproduced before migrating it.
+The importer reads the source in place and requires a fresh destination.
+It preserves repeated runs and can import standalone solutions with no
+associated run. Keep the source archive for the original rows and their
+metadata. The report lists any rows it could not import.

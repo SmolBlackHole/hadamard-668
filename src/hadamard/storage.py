@@ -1,116 +1,105 @@
-"""Persist search runs and audit stored GS4 identities in SQLite."""
+"""Persist measured runs and deduplicated GS4 snapshots in SQLite."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 import subprocess
-from base64 import b64decode, b64encode
-from binascii import Error as Base64Error
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from functools import cache
+from hashlib import sha256
+from math import isfinite
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import Literal
 
 import numpy as np
 
-from .models import SequenceArray
-from .negacyclic_gs4.identity import StateIdentity, identify_state
-from .negacyclic_gs4.verification import InvalidMatrix, verify_gs4_sequences
+from .negacyclic_gs4.verification import exact_energy
 from .workflow import RunRecord, SearchOptions, strategy_for
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    strategy TEXT NOT NULL,
-    n INTEGER NOT NULL,
-    seed INTEGER NOT NULL,
-    sha256 TEXT NOT NULL,
-    seqs_b64 TEXT NOT NULL,
-    solved INTEGER NOT NULL DEFAULT 0,
-    energy INTEGER NOT NULL,
-    solver_e INTEGER NOT NULL DEFAULT 0,
-    elapsed_s REAL NOT NULL DEFAULT 0.0,
-    iterations INTEGER NOT NULL DEFAULT 0,
-    candidate_evals INTEGER,
-    candidate_budget INTEGER,
-    construction TEXT,
-    solver_config_json TEXT,
-    code_revision TEXT,
-    class_hash TEXT,
-    validation_hash TEXT,
-    orbit_hash TEXT,
-    canonical_b64 TEXT,
-    canonicalizer TEXT,
-    valid INTEGER,
-    validation_error TEXT,
-    stats_json TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS solutions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    strategy TEXT NOT NULL,
-    n INTEGER NOT NULL,
-    seed INTEGER NOT NULL,
-    sha256 TEXT NOT NULL UNIQUE,
-    seqs_b64 TEXT NOT NULL,
-    energy INTEGER NOT NULL DEFAULT 0,
-    solver_e INTEGER NOT NULL DEFAULT 0,
-    elapsed_s REAL NOT NULL DEFAULT 0.0,
-    iterations INTEGER NOT NULL DEFAULT 0,
-    candidate_evals INTEGER,
-    candidate_budget INTEGER,
-    construction TEXT,
-    solver_config_json TEXT,
-    code_revision TEXT,
-    class_hash TEXT NOT NULL,
-    validation_hash TEXT,
-    orbit_hash TEXT,
-    canonical_b64 TEXT,
-    canonicalizer TEXT,
-    valid INTEGER,
-    validation_error TEXT,
-    stats_json TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_runs_strategy_n ON runs(strategy, n);
-CREATE INDEX IF NOT EXISTS idx_runs_sha256 ON runs(sha256);
-CREATE INDEX IF NOT EXISTS idx_solutions_class ON solutions(class_hash);
-CREATE TABLE IF NOT EXISTS solution_features (
-    solution_id INTEGER NOT NULL REFERENCES solutions(id),
-    feature_version TEXT NOT NULL,
-    features_json TEXT NOT NULL,
-    computed_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (solution_id, feature_version)
-);
-"""
-
-_IDENTITY_AND_PROVENANCE_COLUMNS = {
-    "validation_hash": "TEXT",
-    "orbit_hash": "TEXT",
-    "canonical_b64": "TEXT",
-    "canonicalizer": "TEXT",
-    "valid": "INTEGER",
-    "validation_error": "TEXT",
-    "candidate_evals": "INTEGER",
-    "candidate_budget": "INTEGER",
-    "construction": "TEXT",
-    "solver_config_json": "TEXT",
-    "code_revision": "TEXT",
-}
-
-_AUDIT_COLUMNS = (
-    "id, strategy, n, seed, sha256, seqs_b64, class_hash, "
-    "validation_hash, orbit_hash, canonical_b64, canonicalizer, valid, validation_error"
+_APPLICATION_ID = 0x4841444D  # HADM
+_SCHEMA_VERSION = 1
+_SCHEMA = (
+    """
+    CREATE TABLE states (
+        id INTEGER PRIMARY KEY,
+        n INTEGER NOT NULL CHECK (n > 0),
+        sequence_bytes BLOB NOT NULL,
+        exact_hash TEXT NOT NULL,
+        energy INTEGER,
+        verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
+        quarantine_reason TEXT,
+        CHECK (
+            quarantine_reason IS NOT NULL OR (
+                length(sequence_bytes) = 4 * n AND energy IS NOT NULL AND energy >= 0
+                AND (verified = 0 OR energy = 0)
+            )
+        )
+    )
+    """,
+    """
+    CREATE UNIQUE INDEX idx_active_state_hash ON states(exact_hash)
+    WHERE quarantine_reason IS NULL
+    """,
+    """
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        state_id INTEGER NOT NULL REFERENCES states(id),
+        strategy TEXT NOT NULL,
+        seed INTEGER,
+        candidate_budget INTEGER,
+        candidate_evals INTEGER,
+        elapsed_s REAL,
+        start_kind TEXT,
+        solver_config_json TEXT,
+        code_revision TEXT,
+        stats_json TEXT,
+        created_at TEXT
+    )
+    """,
+    "CREATE INDEX idx_runs_state ON runs(state_id)",
 )
+_STATE_COLUMNS = "id, n, sequence_bytes, exact_hash, energy, verified, quarantine_reason"
+
+
+class DatabaseFormatError(ValueError):
+    """Report a database that does not use this repository's current schema."""
+
+
+@dataclass(frozen=True, slots=True)
+class StateWrite:
+    """Hold one prepared snapshot, including the status of quarantined bytes."""
+
+    n: int
+    sequence_bytes: bytes
+    exact_hash: str
+    energy: int | None
+    verified: bool
+    quarantine_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RunWrite:
+    """Hold a run's provenance and measurements independently of its snapshot."""
+
+    strategy: str
+    seed: int | None
+    candidate_budget: int | None
+    candidate_evals: int | None
+    elapsed_s: float | None
+    start_kind: str | None
+    solver_config_json: str | None
+    code_revision: str | None
+    stats_json: str | None
+    created_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class AuditReport:
-    """Count matching records, known invalid records, and unexpected failures."""
+    """Count states checked, accepted, and excluded while reporting new failures."""
 
     checked: int
     valid: int
@@ -119,63 +108,102 @@ class AuditReport:
 
     @property
     def ok(self) -> bool:
-        """Return whether every record in a nonempty database matches its stored status."""
-        return (
-            self.checked > 0 and self.valid + self.quarantined == self.checked and not self.failures
-        )
+        """Return whether every active state and run reference passed the audit."""
+        return self.valid + self.quarantined == self.checked and not self.failures
 
 
-class SolutionMetadata(TypedDict):
-    """Persisted solution fields exported with the feature catalog."""
+@dataclass(frozen=True, slots=True)
+class StoredSolution:
+    """Expose one verified snapshot and its first recorded discovery, if known."""
 
     id: int
-    strategy: str
     n: int
-    seed: int
-    validation_hash: str
-    orbit_hash: str
-    seqs_b64: str
+    sequence_bytes: bytes
+    exact_hash: str
+    strategy: str | None
+    seed: int | None
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class StoredSolution:
-    """A verified state and its persisted catalog metadata."""
+@dataclass(frozen=True, slots=True)
+class StoredRunSummary:
+    """Expose the small subset of a run used for start comparisons."""
 
-    metadata: SolutionMetadata
-    sequences: SequenceArray
+    seed: int | None
+    solved: bool
+    energy: int
+    elapsed_s: float | None
 
 
-def _read_only(path: Path) -> sqlite3.Connection:
-    uri = f"{path.resolve().as_uri()}?mode=ro"
-    connection = sqlite3.connect(uri, uri=True, timeout=30)
+def _connect(path: Path, mode: Literal["ro", "rw"]) -> sqlite3.Connection:
+    uri = f"{path.resolve().as_uri()}?mode={mode}"
+    connection = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
     connection.row_factory = sqlite3.Row
     return connection
 
 
-def _initialize_writer(connection: sqlite3.Connection) -> None:
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.executescript(_SCHEMA)
-    with connection:
-        connection.execute("BEGIN IMMEDIATE")
-        for table in ("runs", "solutions"):
-            present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-            for name, sql_type in _IDENTITY_AND_PROVENANCE_COLUMNS.items():
-                if name not in present:
-                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
-            connection.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{table}_orbit ON {table}(orbit_hash)"
-            )
+def _check_schema(connection: sqlite3.Connection) -> None:
+    try:
+        application_id = connection.execute("PRAGMA application_id").fetchone()[0]
+        schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.DatabaseError as error:
+        raise DatabaseFormatError(f"cannot read the SQLite format: {error}") from error
+    if application_id != _APPLICATION_ID or schema_version != _SCHEMA_VERSION:
+        raise DatabaseFormatError(
+            "expected a Hadamard states database; import legacy data into a new file"
+        )
+    try:
+        connection.execute(f"SELECT {_STATE_COLUMNS} FROM states LIMIT 0")
+        connection.execute(
+            "SELECT id, state_id, strategy, seed, candidate_budget, candidate_evals, elapsed_s,"
+            " start_kind, solver_config_json, code_revision, stats_json, created_at FROM runs LIMIT 0"
+        )
+    except sqlite3.DatabaseError as error:
+        raise DatabaseFormatError(f"incomplete Hadamard database schema: {error}") from error
 
 
 @contextmanager
-def _write_transaction(path: Path) -> Generator[sqlite3.Connection, None, None]:
+def _read_database(path: Path) -> Generator[sqlite3.Connection, None, None]:
+    if not path.is_file():
+        raise FileNotFoundError(f"database does not exist: {path}")
+    with closing(_connect(path, "ro")) as connection:
+        _check_schema(connection)
+        yield connection
+
+
+def check_database(path: Path) -> None:
+    """Validate an existing database's format without opening a writer."""
+    with _read_database(path):
+        pass
+
+
+@contextmanager
+def write_database(path: Path) -> Generator[sqlite3.Connection, None, None]:
+    """Open one write transaction on the current schema, creating it for a new file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as connection:
-        connection.row_factory = sqlite3.Row
-        _initialize_writer(connection)
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
-            yield connection
+    try:
+        with path.open("xb"):
+            pass
+        created = True
+    except FileExistsError:
+        created = False
+
+    try:
+        with closing(_connect(path, "rw")) as connection:
+            if not created:
+                _check_schema(connection)
+            connection.execute("PRAGMA foreign_keys=ON")
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if created:
+                    for statement in _SCHEMA:
+                        connection.execute(statement)
+                    connection.execute(f"PRAGMA application_id={_APPLICATION_ID}")
+                    connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+                yield connection
+    except BaseException:
+        if created:
+            path.unlink(missing_ok=True)
+        raise
 
 
 @cache
@@ -198,207 +226,236 @@ def _code_revision() -> str | None:
     return revision.stdout.strip() + suffix
 
 
-def _save_record(connection: sqlite3.Connection, record: RunRecord, revision: str | None) -> None:
-    result, method = record.result, record.method
-    request = result.request
-    identity = identify_state(result.sequences)
-    search = method if isinstance(method, SearchOptions) else None
-    values = {
-        "strategy": strategy_for(method).value,
-        "n": request.n,
-        "seed": request.seed,
-        "sha256": identity.validation_hash,
-        "seqs_b64": b64encode(result.sequence_bytes).decode("ascii"),
-        "energy": result.energy,
-        "solver_e": result.energy,
-        "elapsed_s": round(result.elapsed_seconds, 3),
-        "iterations": 0,
-        "candidate_evals": result.candidate_evals,
-        "candidate_budget": request.candidate_budget,
-        "construction": search.start_kind.value if search is not None else None,
-        "solver_config_json": (
-            json.dumps(asdict(search.config), sort_keys=True) if search is not None else None
-        ),
-        "code_revision": revision,
-        "class_hash": identity.orbit_hash,
-        "validation_hash": identity.validation_hash,
-        "orbit_hash": identity.orbit_hash,
-        "canonical_b64": identity.canonical_b64,
-        "canonicalizer": identity.canonicalizer,
-        "valid": 1,
-        "validation_error": None,
-        "stats_json": json.dumps(record.metrics.to_dict()),
-    }
-    columns = ", ".join(values)
-    bindings = ", ".join(f":{column}" for column in values)
-    connection.execute(
-        f"INSERT INTO runs ({columns}, solved) VALUES ({bindings}, :solved)",
-        {**values, "solved": int(result.solved)},
-    )
-    if result.solved:
-        connection.execute(
-            f"INSERT OR IGNORE INTO solutions ({columns}) VALUES ({bindings})", values
+def prepare_state(n: int, sequence_bytes: bytes, *, verified: bool = False) -> StateWrite:
+    """Validate raw int8 sequences and derive their exact identity and energy."""
+    if n <= 0 or len(sequence_bytes) != 4 * n:
+        raise ValueError(
+            f"expected a state of length {4 * n} bytes for positive n, got {len(sequence_bytes)}"
         )
+    sequences = np.frombuffer(sequence_bytes, dtype=np.int8).reshape(4, n)
+    energy = exact_energy(sequences)
+    if verified and energy != 0:
+        raise ValueError("verified state must have zero energy")
+    return StateWrite(n, sequence_bytes, sha256(sequence_bytes).hexdigest(), energy, verified)
+
+
+def _checked_state(row: sqlite3.Row) -> StateWrite:
+    n, raw, verified = row["n"], row["sequence_bytes"], row["verified"]
+    if not isinstance(n, int) or not isinstance(raw, bytes):
+        raise ValueError("invalid state length or payload type")
+    if verified not in (0, 1):
+        raise ValueError("invalid verification status")
+    state = prepare_state(n, raw, verified=bool(verified))
+    if state.exact_hash != row["exact_hash"]:
+        raise ValueError("exact hash does not match the snapshot")
+    if state.energy != row["energy"]:
+        raise ValueError("stored energy does not match the snapshot")
+    return state
+
+
+def write_state(connection: sqlite3.Connection, state: StateWrite) -> int:
+    """Reuse an intact snapshot or insert it, retaining a damaged predecessor."""
+    if state.quarantine_reason is None:
+        existing = connection.execute(
+            f"""
+            SELECT {_STATE_COLUMNS} FROM states
+            WHERE exact_hash = ? AND quarantine_reason IS NULL
+            """,
+            (state.exact_hash,),
+        ).fetchone()
+        if existing is not None:
+            if (
+                existing["n"] == state.n
+                and existing["sequence_bytes"] == state.sequence_bytes
+                and existing["energy"] == state.energy
+                and existing["verified"] in (0, 1)
+                and (not existing["verified"] or state.energy == 0)
+            ):
+                if state.verified and not existing["verified"]:
+                    connection.execute(
+                        "UPDATE states SET verified = 1 WHERE id = ?", (existing["id"],)
+                    )
+                return int(existing["id"])
+            try:
+                _checked_state(existing)
+            except ValueError as error:
+                connection.execute(
+                    "UPDATE states SET quarantine_reason = ? WHERE id = ?",
+                    (str(error), existing["id"]),
+                )
+            else:
+                raise ValueError("different snapshots have the same exact hash")
+    cursor = connection.execute(
+        """
+        INSERT INTO states (n, sequence_bytes, exact_hash, energy, verified, quarantine_reason)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            state.n,
+            state.sequence_bytes,
+            state.exact_hash,
+            state.energy,
+            state.verified,
+            state.quarantine_reason,
+        ),
+    )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def write_run(connection: sqlite3.Connection, state_id: int, run: RunWrite) -> None:
+    """Append one run referencing an existing snapshot."""
+    connection.execute(
+        """
+        INSERT INTO runs (
+            state_id, strategy, seed, candidate_budget, candidate_evals, elapsed_s,
+            start_kind, solver_config_json, code_revision, stats_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            state_id,
+            run.strategy,
+            run.seed,
+            run.candidate_budget,
+            run.candidate_evals,
+            run.elapsed_s,
+            run.start_kind,
+            run.solver_config_json,
+            run.code_revision,
+            run.stats_json,
+            run.created_at,
+        ),
+    )
+
+
+def _prepare_record(
+    record: RunRecord, revision: str | None, *, include_metrics: bool
+) -> tuple[StateWrite, RunWrite]:
+    result = record.result
+    request = result.request
+    if result.sequences.shape != (4, request.n):
+        raise ValueError(f"snapshot shape does not match the requested length n={request.n}")
+    state = prepare_state(request.n, result.sequence_bytes, verified=result.verified)
+    if result.energy != state.energy:
+        raise ValueError("result energy does not match the snapshot")
+    if not 0 <= result.candidate_evals <= request.candidate_budget:
+        raise ValueError("result work is outside its candidate budget")
+    if not isfinite(result.elapsed_seconds) or result.elapsed_seconds < 0:
+        raise ValueError("result duration must be finite and non-negative")
+    search = record.method if isinstance(record.method, SearchOptions) else None
+    run = RunWrite(
+        strategy=strategy_for(record.method).value,
+        seed=request.seed if search is not None else None,
+        candidate_budget=request.candidate_budget if search is not None else None,
+        candidate_evals=result.candidate_evals,
+        elapsed_s=result.elapsed_seconds,
+        start_kind=search.start_kind.value if search is not None else None,
+        solver_config_json=json.dumps(asdict(search.config), sort_keys=True) if search else None,
+        code_revision=revision,
+        stats_json=(
+            json.dumps(record.metrics.to_dict())
+            if include_metrics or record.metrics.trace_phases
+            else None
+        ),
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    return state, run
 
 
 def save_runs(
     db_path: Path,
     results: Sequence[RunRecord],
     progress: Callable[[int, int], None] | None = None,
+    *,
+    include_metrics: bool = False,
 ) -> None:
-    """Append a batch atomically and index verified solutions by exact hash.
-
-    Intermediate progress runs inside the transaction. Final progress runs
-    after the commit and after the writer is closed.
-    """
+    """Validate a batch before appending its snapshots and runs in one transaction."""
     if not results:
         return
     revision = _code_revision()
-    total = len(results)
-    with _write_transaction(db_path) as connection:
-        for saved, record in enumerate(results, 1):
-            _save_record(connection, record, revision)
+    prepared = [
+        _prepare_record(record, revision, include_metrics=include_metrics) for record in results
+    ]
+    total = len(prepared)
+    with write_database(db_path) as connection:
+        for saved, (state, run) in enumerate(prepared, 1):
+            write_run(connection, write_state(connection, state), run)
             if progress is not None and saved < total:
                 progress(saved, total)
     if progress is not None:
         progress(total, total)
 
 
-def _validate_record(
-    record: Mapping[str, object], *, check_identity: bool
-) -> tuple[StateIdentity | None, str | None]:
-    encoded = record["seqs_b64"]
-    if not isinstance(encoded, str):
-        return None, "invalid base64 payload"
-    try:
-        raw = b64decode(encoded, validate=True)
-    except (Base64Error, ValueError):
-        return None, "invalid base64 payload"
-    n = record["n"]
-    if not isinstance(n, int):
-        return None, "invalid sequence length"
-    if len(raw) != 4 * n:
-        return None, f"payload has {len(raw)} bytes, expected {4 * n}"
-    if hashlib.sha256(raw).hexdigest() != record["sha256"]:
-        return None, "sha256 mismatch"
-    sequences = np.frombuffer(raw, dtype=np.int8).reshape(4, n)
-    try:
-        identity = identify_state(sequences)
-    except ValueError as error:
-        return None, str(error)
-    if check_identity:
-        for column, expected, message in (
-            ("validation_hash", identity.validation_hash, "validation_hash mismatch"),
-            ("orbit_hash", identity.orbit_hash, "orbit_hash mismatch"),
-            ("canonical_b64", identity.canonical_b64, "canonical payload mismatch"),
-            ("canonicalizer", identity.canonicalizer, "canonicalizer mismatch"),
-        ):
-            if record[column] != expected:
-                return identity, message
-    solved = record["solved"]
-    if solved not in (0, 1):
-        return identity, "invalid solved flag"
-    if solved:
-        try:
-            verify_gs4_sequences(sequences)
-        except InvalidMatrix as error:
-            return identity, str(error)
-    return identity, None
-
-
-def _audit_rows(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    return connection.execute(
-        f"SELECT 'runs' AS source_table, solved, {_AUDIT_COLUMNS} FROM runs "
-        f"UNION ALL SELECT 'solutions', 1, {_AUDIT_COLUMNS} FROM solutions "
-        "ORDER BY source_table, id"
-    ).fetchall()
-
-
 def audit_database(path: Path, progress: Callable[[int, int], None] | None = None) -> AuditReport:
-    """Check all stored run and solution identities through a read-only connection."""
-    if not path.exists():
-        return AuditReport(checked=0, valid=0)
-
-    with closing(_read_only(path)) as connection:
-        rows = _audit_rows(connection)
-
-    total = len(rows)
+    """Check stored snapshots and foreign keys through a consistent read-only snapshot."""
     valid = quarantined = 0
     failures: list[str] = []
-    for checked, row in enumerate(rows, 1):
-        _, error = _validate_record(dict(row), check_identity=True)
-        if error is None and row["valid"] == 1:
-            valid += 1
-        elif error is not None and row["valid"] == 0 and error == row["validation_error"]:
-            quarantined += 1
-        else:
-            label = f"{row['source_table']} id={row['id']} {row['strategy']} n={row['n']} seed={row['seed']}"
-            message = "valid record is quarantined" if error is None else error
-            failures.append(f"{label}: {message}")
-        if progress is not None:
-            progress(checked, total)
-
+    with _read_database(path) as connection:
+        connection.execute("BEGIN")
+        total = int(connection.execute("SELECT COUNT(*) FROM states").fetchone()[0])
+        rows = connection.execute(f"SELECT {_STATE_COLUMNS} FROM states ORDER BY id")
+        for checked, row in enumerate(rows, 1):
+            if row["quarantine_reason"] is not None:
+                quarantined += 1
+            else:
+                try:
+                    _checked_state(row)
+                except ValueError as error:
+                    failures.append(f"states id={row['id']}: {error}")
+                else:
+                    valid += 1
+            if progress is not None:
+                progress(checked, total)
+        for row in connection.execute("PRAGMA foreign_key_check"):
+            failures.append(f"{row[0]} id={row[1]}: missing reference to {row[2]}")
     return AuditReport(total, valid, quarantined, tuple(failures))
 
 
-def migrate_database(path: Path) -> AuditReport:
-    """Backfill historical identities and quarantine invalid rows in place."""
-    valid = 0
-    with _write_transaction(path) as connection:
-        rows = _audit_rows(connection)
-        for row in rows:
-            identity, error = _validate_record(dict(row), check_identity=False)
-            valid += error is None
-            table = row["source_table"]
-            connection.execute(
-                f"UPDATE {table} SET validation_hash=?, orbit_hash=?, canonical_b64=?, "
-                "canonicalizer=?, class_hash=?, valid=?, validation_error=? WHERE id=?",
-                (
-                    identity.validation_hash if identity is not None else row["sha256"],
-                    identity.orbit_hash if identity is not None else None,
-                    identity.canonical_b64 if identity is not None else None,
-                    identity.canonicalizer if identity is not None else None,
-                    identity.orbit_hash if identity is not None else row["class_hash"],
-                    int(error is None),
-                    error,
-                    row["id"],
-                ),
-            )
-    return AuditReport(len(rows), valid, len(rows) - valid)
-
-
 def load_valid_solutions(db_path: Path) -> list[StoredSolution]:
-    """Load the catalog's verified rows through a read-only connection."""
-    if not db_path.is_file():
-        raise FileNotFoundError(f"database does not exist: {db_path}")
-    with closing(_read_only(db_path)) as connection:
-        return [
-            StoredSolution(
-                metadata=cast(SolutionMetadata, dict(row)),
-                sequences=np.frombuffer(b64decode(row["seqs_b64"]), dtype=np.int8)
-                .reshape(4, row["n"])
-                .copy(),
+    """Read verified, intact solutions with provenance from their first linked run."""
+    with _read_database(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT s.*, r.strategy, r.seed FROM states AS s
+            LEFT JOIN runs AS r ON r.id = (
+                SELECT MIN(id) FROM runs WHERE state_id = s.id
             )
+            WHERE s.verified = 1 AND s.quarantine_reason IS NULL
+            ORDER BY s.n, s.id
+            """
+        )
+        solutions: list[StoredSolution] = []
+        for row in rows:
+            try:
+                state = _checked_state(row)
+            except ValueError as error:
+                raise ValueError(f"states id={row['id']}: {error}") from error
+            solutions.append(
+                StoredSolution(
+                    row["id"],
+                    state.n,
+                    state.sequence_bytes,
+                    state.exact_hash,
+                    row["strategy"],
+                    row["seed"],
+                )
+            )
+    return solutions
+
+
+def load_run_summaries(path: Path, n: int, strategy: str = "gs4") -> list[StoredRunSummary]:
+    """Read run measurements and state scores for one length and strategy."""
+    with _read_database(path) as connection:
+        return [
+            StoredRunSummary(row["seed"], bool(row["verified"]), row["energy"], row["elapsed_s"])
             for row in connection.execute(
-                "SELECT id, strategy, n, seed, validation_hash, orbit_hash, seqs_b64 "
-                "FROM solutions WHERE valid=1 ORDER BY n, id"
+                """
+                SELECT r.seed, s.verified, s.energy, r.elapsed_s FROM runs AS r
+                JOIN states AS s ON s.id = r.state_id
+                WHERE s.n = ? AND r.strategy = ? AND s.quarantine_reason IS NULL
+                ORDER BY r.seed, r.id
+                """,
+                (n, strategy),
             )
         ]
-
-
-def store_solution_features(
-    db_path: Path, feature_version: str, features: Sequence[tuple[int, Mapping[str, object]]]
-) -> None:
-    """Upsert one version of catalog features for verified solutions."""
-    if not features:
-        return
-    with _write_transaction(db_path) as connection:
-        connection.executemany(
-            "INSERT INTO solution_features (solution_id, feature_version, features_json) VALUES (?, ?, ?) "
-            "ON CONFLICT(solution_id, feature_version) DO UPDATE SET "
-            "features_json=excluded.features_json, computed_at=datetime('now')",
-            (
-                (solution_id, feature_version, json.dumps(dict(values)))
-                for solution_id, values in features
-            ),
-        )

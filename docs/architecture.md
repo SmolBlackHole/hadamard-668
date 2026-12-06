@@ -28,7 +28,8 @@ flowchart TD
     Candidate -->|no| Result["RunRecord"]
     Exact --> Verify
     Verify --> Result
-    Result --> Store["Optional SQLite persistence"]
+    Result --> Store["Optional SQLite write preparation"]
+    Store --> Transaction["Resolve state and append run in one transaction"]
 ```
 
 The batch CLI supports `gs4` and `paley-ng`. The latter runs the deterministic
@@ -46,7 +47,8 @@ order-208 reference described in [Constructions](constructions.md).
 | `src/hadamard/solver.py` | Search phases and candidate accounting |
 | `src/hadamard/monitoring.py` | Observer-based phase timings and run statistics |
 | `src/hadamard/negacyclic_gs4/` | GS4 starts, construction, independent verification, state identity, tracker and kernels |
-| `src/hadamard/storage.py` | SQLite run records, solution catalog and database audit |
+| `src/hadamard/storage.py` | SQLite state preparation, run transactions and read-only audit |
+| `src/hadamard/legacy_import.py` | Explicit import of historical SQLite files |
 | `src/hadamard/solution_analysis.py` | Versioned structural features and JSON catalog export |
 
 The historical workflow and its experimental tools are available at commit
@@ -59,8 +61,9 @@ pass independent verification before the workflow accepts it as a solution.
 The verifier checks the sequence equations, builds the matrix and checks row
 norms and pairwise orthogonality.
 
-The workflow also records the best state reached on unsolved runs.
-The database audit checks stored payloads and identities. See
+The workflow also records the best state reached on unsolved runs. The SQLite
+adapter stores each distinct snapshot once and records every run that reached
+it. The explicit database audit checks stored snapshots and foreign keys. See
 [Experiments](experiments.md) for its exact contract.
 
 ## Solver composition

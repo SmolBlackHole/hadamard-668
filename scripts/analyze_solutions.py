@@ -10,14 +10,13 @@ from hadamard.solution_analysis import analyze_solution_database
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Build a canonical solution catalog from an existing database.
+    """Export a canonical solution catalog from an existing read-only database.
 
     Args:
         argv: Optional argument vector. Uses process arguments when omitted.
 
     Note:
-        The command fails before analysis when the input database is missing,
-        so it cannot replace a catalog with an accidental empty result.
+        The input must be a readable Hadamard database.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, default=Path("data/hadamard.db"))

@@ -1,7 +1,7 @@
 # Hadamard-668 rewrite
 
 Start from `e10e77c`. Keep the production GS4 workflow in `src/hadamard` and
-preserve the exact constructions and existing SQLite format.
+preserve the exact constructions and historical experiment data.
 
 ## 1. Separate the worktree (complete)
 
@@ -68,6 +68,22 @@ preserve the exact constructions and existing SQLite format.
 - [x] Pass 88 tests on Python 3.11 and 3.15. Check the order-68 and order-668
       reference hashes, historical SQLite fixtures, and partial worker failures
       in the built CLI.
+
+## 6. Separate runs from states in SQLite (complete)
+
+- [x] Prepare and validate the run and state before writing. Reject mismatched
+      lengths and results whose exact energy disagrees with their snapshot.
+- [x] Store raw snapshots and their exact hashes once in `states`. Store each
+      run's options, provenance and measured work in `runs`, with a state foreign
+      key. Keep known bad states out of the uniqueness constraint for valid ones.
+- [x] Use independent read paths for audit, benchmarks and catalog export.
+      Compute catalog features and quick orbits on demand. Make the full audit
+      explicit and persist phase details only when requested.
+- [x] Import historical databases into a new file from a read-only source.
+      Keep standalone solutions, repeated runs, and evidence of rejected rows.
+- [x] Update the CLI, tests and docs. Pass 102 tests on Python 3.11 and
+      3.15. Run a 668 reference, a two-worker sweep, the read-only catalog and
+      an explicit legacy import with the built distribution.
 
 ## Research backlog
 

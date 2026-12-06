@@ -1,5 +1,7 @@
 """Exact checks for negacyclic GS4 candidates and their assembled matrices."""
 
+from collections.abc import Iterator
+
 import numpy as np
 
 from ..models import SequenceArray
@@ -29,15 +31,25 @@ def independent_audit(rows: list[list[int]]) -> None:
                 )
 
 
-def verify_gs4_sequences(sequences: SequenceArray) -> None:
-    """Check shape, alphabet, and all nonzero-lag negaperiodic residuals."""
+def _negaperiodic_residuals(sequences: SequenceArray) -> Iterator[int]:
     try:
         validate_sequences(sequences)
     except ValueError as error:
         raise InvalidMatrix(str(error)) from error
     values = sequences.astype(np.int64)
     for lag in range(1, values.shape[1]):
-        residual = sum(int(row[:-lag] @ row[lag:]) - int(row[-lag:] @ row[:lag]) for row in values)
+        yield sum(int(row[:-lag] @ row[lag:]) - int(row[-lag:] @ row[:lag]) for row in values)
+
+
+def exact_energy(sequences: SequenceArray) -> int:
+    """Evaluate matrix energy independently of the tracker's cached residuals."""
+    residual_squared = sum(residual**2 for residual in _negaperiodic_residuals(sequences))
+    return 2 * sequences.shape[1] * residual_squared
+
+
+def verify_gs4_sequences(sequences: SequenceArray) -> None:
+    """Check shape, alphabet, and all nonzero-lag negaperiodic residuals."""
+    for lag, residual in enumerate(_negaperiodic_residuals(sequences), 1):
         if residual:
             raise InvalidMatrix(f"negaperiodic residual at lag {lag} is {residual}")
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sqlite3
 import sys
 import time
 from concurrent.futures import Future, ProcessPoolExecutor, as_completed
@@ -13,7 +14,7 @@ from typing import assert_never
 
 from .models import SearchConfig, SolveRequest
 from .negacyclic_gs4.starts import StartKind
-from .storage import audit_database, save_runs
+from .storage import DatabaseFormatError, audit_database, check_database, save_runs
 from .workflow import RunMethod, RunRecord, RunTask, SearchOptions, Strategy, execute, strategy_for
 
 _WINDOWS_MAX_WORKERS = 61
@@ -58,13 +59,12 @@ class _Progress:
         self.last_update = now
 
 
-def _audit(path: Path, *, after_sweep: bool = False) -> int:
+def _audit(path: Path) -> int:
     print(f"Auditing database {path}...")
     report = audit_database(path, _Progress(prefix="DB audit "))
     for failure in report.failures:
         print(f"  FAIL {failure}")
-    prefix = "DB audit: " if after_sweep else ""
-    print(f"{prefix}{report.valid}/{report.checked} valid, {report.quarantined} quarantined")
+    print(f"{report.valid}/{report.checked} states valid, {report.quarantined} quarantined")
     return 0 if report.ok else 1
 
 
@@ -257,7 +257,6 @@ def _parser(default_output: Path | None) -> argparse.ArgumentParser:
     execution.add_argument("--workers", type=int, default=1)
     execution.add_argument("--output", type=Path, default=default_output)
     execution.add_argument("--no-output", action="store_true")
-    execution.add_argument("--no-verify", action="store_true", help="Skip the post-sweep DB audit")
     execution.add_argument("--check", type=Path, help="Audit an existing SQLite database and exit")
     solver = parser.add_argument_group("solver")
     solver.add_argument("--tabu-steps", type=int, default=defaults.tabu_steps)
@@ -292,6 +291,8 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
         if sys.platform == "win32" and workers > _WINDOWS_MAX_WORKERS:
             parser.error(f"Windows supports at most {_WINDOWS_MAX_WORKERS} worker processes")
         output: Path | None = None if args.no_output else args.output
+        if output is not None and output.exists():
+            check_database(output)
         is_batch = len(tasks) > 1
         if is_batch or output is not None:
             _print_run_plan(tasks, workers, output)
@@ -304,17 +305,19 @@ def main(argv: list[str] | None = None, *, default_output: Path | None = None) -
             return 1
         if is_batch:
             _print_summary(records)
-        status = int(batch.failed > 0)
         if output is not None:
             noun = "run" if len(records) == 1 else "runs"
             print(f"Saving {len(records)} {noun} to {output}...", flush=True)
-            save_runs(output, records, _Progress(prefix="DB write "))
-            if args.sweep:
-                if args.no_verify:
-                    print("Database audit skipped (--no-verify).")
-                else:
-                    status = max(status, _audit(output, after_sweep=True))
-        return status
+            save_runs(
+                output,
+                records,
+                _Progress(prefix="DB write "),
+                include_metrics=args.timings or args.trace_phases,
+            )
+        return int(batch.failed > 0)
+    except (DatabaseFormatError, OSError, sqlite3.Error) as error:
+        print(f"Database error: {error}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("\nInterrupted; pending work stopped.")
         return 130
