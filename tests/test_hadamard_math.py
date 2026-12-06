@@ -9,7 +9,13 @@ import pytest
 from hadamard.negacyclic_gs4.construction import build_gs4, paley_ng_sequences
 from hadamard.negacyclic_gs4.identity import identify_state
 from hadamard.negacyclic_gs4.starts import StartKind, initial_sequences
-from hadamard.negacyclic_gs4.verification import InvalidMatrix, independent_audit, verify_candidate
+from hadamard.negacyclic_gs4.verification import (
+    InvalidMatrix,
+    _independent_residuals,
+    exact_energy,
+    independent_audit,
+    verify_candidate,
+)
 
 
 @pytest.mark.parametrize("kind", list(StartKind))
@@ -63,16 +69,37 @@ def test_independent_audit_rejects_invalid_matrices(rows: list[list[int]], messa
         independent_audit(rows)
 
 
-def test_independent_audit_preserves_high_bits_and_signed_dot_products() -> None:
+@pytest.mark.parametrize("array_input", [False, True])
+def test_independent_audit_preserves_high_bits_and_signed_dot_products(array_input: bool) -> None:
     order = 128
     rows = [[(-1) ** (row & column).bit_count() for column in range(order)] for row in range(order)]
-    independent_audit(rows)
+    independent_audit(np.asarray(rows, dtype=np.int8) if array_input else rows)
 
     rows[-1][0] = -1
     dot = sum(a * b for a, b in zip(rows[0], rows[-1]))
     message = f"independent audit failed for rows 1 and {order}: dot product is {dot}"
     with pytest.raises(InvalidMatrix, match=f"^{escape(message)}$"):
-        independent_audit(rows)
+        independent_audit(np.asarray(rows, dtype=np.int8) if array_input else rows)
+
+
+def test_array_audit_checks_shape_and_alphabet() -> None:
+    with pytest.raises(InvalidMatrix, match="matrix must be square"):
+        independent_audit(np.ones((2, 3), dtype=np.int8))
+    with pytest.raises(InvalidMatrix, match="row 2 contains a value other than -1 or 1"):
+        independent_audit(np.array([[1, 1], [1, 0]], dtype=np.int8))
+
+
+@pytest.mark.parametrize("n", [1, 8, 9, 64, 65, 167])
+def test_packed_residuals_match_scalar_lags_on_reversed_rows(n: int) -> None:
+    sequences = initial_sequences(StartKind.RANDOM, n, np.random.default_rng(42))[:, ::-1]
+    values = sequences.astype(np.int64)
+    expected: list[int] = []
+    for lag in range(1, n):
+        shifted = np.roll(values, -lag, axis=1)
+        shifted[:, -lag:] *= -1
+        expected.append(int(np.sum(values * shifted)))
+    assert list(_independent_residuals(sequences)) == expected[: (n - 1) // 2]
+    assert exact_energy(sequences) == 2 * n * sum(residual**2 for residual in expected)
 
 
 def test_candidate_and_builder_reject_empty_sequences() -> None:

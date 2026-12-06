@@ -10,7 +10,7 @@ import numpy as np
 from .models import PhaseObserver, SearchConfig, SolveRequest, SolveResult
 from .negacyclic_gs4.construction import paley_ng_sequences
 from .negacyclic_gs4.starts import StartKind, initial_sequences
-from .negacyclic_gs4.tracker import NegacyclicTracker, prepare_tabu_kernel
+from .negacyclic_gs4.tracker import NegacyclicTracker, prepare_greedy_kernel, prepare_tabu_kernel
 from .negacyclic_gs4.verification import verify_candidate
 from .solver import Solver
 
@@ -37,9 +37,11 @@ def create_solver(
         verify=verify_candidate,
         config=config,
         observers=observers,
+        greedy_flip=NegacyclicTracker.greedy_flip,
+        prepare_greedy=prepare_greedy_kernel,
         tabu_walk=tabu_walk,
         prepare_tabu=prepare_tabu_kernel,
-        targeted_starts=NegacyclicTracker.targeted_starts,
+        targeted_starts=NegacyclicTracker.targeted_trackers,
     )
 
 

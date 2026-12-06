@@ -22,14 +22,14 @@ def _sequences(n: int, seed: int) -> SequenceArray:
     return np.random.default_rng(seed).choice(np.asarray((-1, 1), dtype=np.int8), size=(4, n))
 
 
-@pytest.mark.parametrize("n", (1, 4, 7))
+@pytest.mark.parametrize("n", (1, 2, 4, 7, 8))
 def test_flip_batches_and_accepted_updates_match_the_matrix(n: int) -> None:
-    initial = _sequences(n, 100 + n)
+    initial = _sequences(n, 100 + n)[:, ::-1]
     tracker = NegacyclicTracker(initial)
     expected = initial.copy()
     assert not np.shares_memory(initial, tracker.sequences)
 
-    for accepted in (0, n, 4 * n - 1):
+    for accepted in (0, n, -1):
         assert tracker.energy == _matrix_energy(expected)
         scores = np.concatenate((tracker.flip_batch(0, n), tracker.flip_batch(n, expected.size)))
         for index, score in enumerate(scores):
@@ -43,6 +43,27 @@ def test_flip_batches_and_accepted_updates_match_the_matrix(n: int) -> None:
         tracker.accept(accepted)
         np.testing.assert_array_equal(tracker.sequences, expected)
         assert tracker.energy == scores[accepted]
+
+
+@pytest.mark.parametrize("limit", [0, 1, 23, 68])
+def test_native_greedy_applies_only_the_first_improving_candidate(limit: int) -> None:
+    initial = _sequences(17, 107)
+    tracker = NegacyclicTracker(initial)
+    scores = tracker.flip_batch(0, limit)
+    improving = np.flatnonzero(scores < tracker.energy)
+    expected_index = int(improving[0]) if improving.size else -1
+    expected = initial.copy()
+    if expected_index >= 0:
+        row, column = divmod(expected_index, initial.shape[1])
+        expected[row, column] *= -1
+
+    assert tracker.greedy_flip(limit) == expected_index
+    np.testing.assert_array_equal(tracker.sequences, expected)
+    assert tracker.energy == _matrix_energy(expected)
+    rebuilt = NegacyclicTracker(expected)
+    np.testing.assert_array_equal(
+        tracker.flip_batch(0, initial.size), rebuilt.flip_batch(0, initial.size)
+    )
 
 
 def test_tabu_adopts_a_consistent_improvement_and_discards_later_walk() -> None:
@@ -153,3 +174,22 @@ def test_targeted_starts_keep_a_snapshot_and_yield_independent_arrays() -> None:
     np.testing.assert_array_equal(np.nonzero(second != initial), ((0, 1, 2, 3), (0, 5, 3, 1)))
     assert not np.shares_memory(first, second)
     assert not np.shares_memory(tracker.sequences, second)
+
+
+def test_targeted_trackers_match_rebuilt_caches_and_own_their_state() -> None:
+    initial = _sequences(7, 107)
+    parent = NegacyclicTracker(initial)
+    starts = list(parent.targeted_starts())
+    children = parent.targeted_trackers()
+
+    for index, (start, child) in enumerate(zip(starts, children, strict=True)):
+        rebuilt = NegacyclicTracker(start)
+        np.testing.assert_array_equal(child.sequences, start)
+        np.testing.assert_array_equal(
+            child.flip_batch(0, start.size), rebuilt.flip_batch(0, start.size)
+        )
+        assert child.energy == rebuilt.energy
+        child.accept(0)
+        if index == 0:
+            np.testing.assert_array_equal(parent.sequences, initial)
+            parent.accept(0)

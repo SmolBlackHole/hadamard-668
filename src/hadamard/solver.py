@@ -64,7 +64,10 @@ class Solver[TrackerT: Tracker]:
 
     The optional Tabu operation belongs to the tracker representation. It may
     adopt a strict improvement and returns the number of steps it evaluated.
-    The optional targeted-start provider supplies states for independent searches.
+    An injected Greedy operation applies the first improving flip and returns
+    its index, or -1 if there is no improving flip within the scan limit.
+    The optional targeted-start provider supplies sequences or initialized
+    trackers for independent searches.
     """
 
     def __init__(
@@ -75,15 +78,19 @@ class Solver[TrackerT: Tracker]:
         verify: Callable[[SequenceArray], None],
         config: SearchConfig,
         observers: tuple[PhaseObserver, ...] = (),
+        greedy_flip: Callable[[TrackerT, int], int] | None = None,
+        prepare_greedy: Callable[[], None] | None = None,
         tabu_walk: Callable[[TrackerT, int, np.random.Generator], int] | None = None,
         prepare_tabu: Callable[[], None] | None = None,
-        targeted_starts: Callable[[TrackerT], Iterable[SequenceArray]] | None = None,
+        targeted_starts: Callable[[TrackerT], Iterable[SequenceArray | TrackerT]] | None = None,
     ) -> None:
         self._tracker_factory = tracker_factory
         self._initial_state = initial_state
         self._verify = verify
         self._config = config
         self._observers = observers
+        self._greedy_flip = greedy_flip
+        self._prepare_greedy = prepare_greedy
         self._tabu_walk = tabu_walk
         self._prepare_tabu = prepare_tabu
         self._targeted_starts = targeted_starts
@@ -97,6 +104,8 @@ class Solver[TrackerT: Tracker]:
         initial_energy = tracker.energy
         initialization_elapsed = time.perf_counter() - initialization_started
 
+        if initial_energy > 0 and self._prepare_greedy is not None:
+            self._prepare_greedy()
         if (
             initial_energy > 0
             and self._config.tabu_steps > 0
@@ -226,7 +235,7 @@ class Solver[TrackerT: Tracker]:
     def _quench(
         self,
         tracker: TrackerT,
-        starts: Iterable[SequenceArray],
+        starts: Iterable[SequenceArray | TrackerT],
         rng: np.random.Generator,
         budget: int,
     ) -> _SearchOutcome:
@@ -242,7 +251,8 @@ class Solver[TrackerT: Tracker]:
             if start is None:
                 break
             limit = min(self._config.escape_quench_budget, budget - evaluations - 1)
-            outcome = self._search(self._tracker_factory(start), rng, limit, nested=True)
+            child = self._tracker_factory(start) if isinstance(start, np.ndarray) else start
+            outcome = self._search(child, rng, limit, nested=True)
             evaluations += 1 + outcome.work.evaluations
             moves += 1 + outcome.work.moves
             proposals += 1
@@ -257,15 +267,23 @@ class Solver[TrackerT: Tracker]:
         """Charge a full stalled greedy scan and one Tabu step."""
         return 2 * candidate_count
 
-    @staticmethod
-    def _greedy_scan(tracker: Tracker, limit: int) -> int:
+    def _greedy_scan(self, tracker: TrackerT, limit: int) -> int:
         """Visit batches in order and charge every score in the accepted batch."""
+        if self._greedy_flip is not None:
+            index = self._greedy_flip(tracker, limit)
+            if index == -1:
+                return limit
+            if not 0 <= index < limit:
+                raise ValueError("Greedy scan reported a flip outside its limit")
+            return min((index // _SCAN_BATCH_SIZE + 1) * _SCAN_BATCH_SIZE, limit)
+
         before = tracker.energy
         for start in range(0, limit, _SCAN_BATCH_SIZE):
             stop = min(start + _SCAN_BATCH_SIZE, limit)
-            improving = np.flatnonzero(tracker.flip_batch(start, stop) < before)
-            if improving.size:
-                tracker.accept(start + int(improving[0]))
+            improving = tracker.flip_batch(start, stop) < before
+            first = int(improving.argmax())
+            if improving[first]:
+                tracker.accept(start + first)
                 return stop
         return limit
 

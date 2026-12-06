@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, lru_cache
 from sys import float_info
 
 import numpy as np
 import numpy.typing as npt
 
 from ..models import SequenceArray, validate_tabu_weights
-from .escape import targeted_columns
-from .kernels import tabu_walk
+from .escape import FlipColumns, targeted_columns
+from .kernels import greedy_flip, tabu_walk
 from .state import validate_sequences
 
 # Keep the three weight terms and a signed 64-bit candidate score within float64.
@@ -21,7 +21,7 @@ _MAX_UNSCALED_TABU_WEIGHT = float_info.max / (4.0 * (1 << 63))
 
 @dataclass(frozen=True, slots=True)
 class _UpdateGeometry:
-    """Affected columns, lag offsets, and negacyclic signs for each flip."""
+    """Neighbor columns and wrap signs, ordered forward then backward by lag."""
 
     columns: npt.NDArray[np.intp]
     lags: npt.NDArray[np.intp]
@@ -40,13 +40,10 @@ class NegacyclicTracker:
     def __init__(self, initial: SequenceArray) -> None:
         validate_sequences(initial)
         self._sequences = initial.copy(order="C")
-        self._residual = _reduced_residual(self._sequences)
-        self._score = _squared_residual_norm(self._residual)
-        self._deltas = _single_flip_deltas(self._sequences)
-        self._squared_norms = np.asarray(
-            np.sum(self._deltas * self._deltas, axis=1, dtype=np.int32), dtype=np.int32
-        )
         self._geometry = _update_geometry(self._sequences.shape[1])
+        self._residual, self._deltas = _initial_residual_and_deltas(self._sequences, self._geometry)
+        self._score = _squared_residual_norm(self._residual)
+        self._squared_norms = np.count_nonzero(self._deltas, axis=1).astype(np.int32)
 
     @property
     def sequences(self) -> SequenceArray:
@@ -68,26 +65,42 @@ class NegacyclicTracker:
     def accept(self, index: int) -> None:
         """Apply one sequence-major flip and update its affected caches in place."""
         n = self._sequences.shape[1]
-        sequence, column = divmod(index, n)
         delta = self._deltas[index]
+        if index < 0:
+            index += self._sequences.size
+        sequence, column = divmod(index, n)
         self._score += int(2 * np.dot(self._residual, delta) + self._squared_norms[index])
         self._residual += delta
 
-        row = self._sequences[sequence]
-        affected = self._geometry.columns[column]
-        lags = self._geometry.lags[column]
-        signs = self._geometry.signs[column]
-        delta_rows = sequence * n + affected
-        old = self._deltas[delta_rows, lags]
-        updated = old + signs * int(row[column]) * row[affected]
-        self._squared_norms[delta_rows] += updated * updated - old * old
-        self._deltas[delta_rows, lags] = updated
-        self._deltas[index] *= -1
-        row[column] *= -1
+        row = slice(sequence * n, (sequence + 1) * n)
+        _flip_row(
+            self._sequences[sequence],
+            self._deltas[row],
+            self._squared_norms[row],
+            self._geometry,
+            column,
+        )
+
+    def greedy_flip(self, limit: int) -> int:
+        """Apply the first improving flip, or return -1 if none fits the scan."""
+        if not 0 <= limit <= self._sequences.size:
+            raise ValueError("Greedy scan limit is outside the candidate range")
+        index, change = greedy_flip(
+            self._sequences,
+            self._deltas,
+            self._squared_norms,
+            self._residual,
+            self._geometry.columns,
+            self._geometry.lags,
+            self._geometry.signs,
+            limit,
+        )
+        self._score += change
+        return index
 
     def targeted_starts(self) -> Iterator[SequenceArray]:
         """Yield isolated candidates with a targeted flip in each sequence."""
-        candidates = targeted_columns(self._deltas, self._residual, self._sequences.shape[1])
+        candidates = self._targeted_columns()
         if candidates:
             initial = self._sequences.copy()
             for columns in candidates:
@@ -95,6 +108,50 @@ class NegacyclicTracker:
                 for row, column in enumerate(columns):
                     candidate[row, column] *= -1
                 yield candidate
+
+    def targeted_trackers(self) -> Iterator[NegacyclicTracker]:
+        """Build independent children by reusing the flipped rows of one snapshot."""
+        candidates = self._targeted_columns()
+        if not candidates:
+            return
+
+        initial = self._sequences.copy()
+        n = initial.shape[1]
+        residual = self._residual.copy()
+        deltas = self._deltas.reshape(4, n, residual.size).copy()
+        norms = self._squared_norms.reshape(4, n).copy()
+        geometry = self._geometry
+
+        @lru_cache(maxsize=32)
+        def flipped_row(
+            row: int, column: int
+        ) -> tuple[SequenceArray, npt.NDArray[np.int8], npt.NDArray[np.int32]]:
+            sequence = initial[row].copy()
+            row_deltas = deltas[row].copy()
+            row_norms = norms[row].copy()
+            _flip_row(sequence, row_deltas, row_norms, geometry, column)
+            return sequence, row_deltas, row_norms
+
+        for columns in candidates:
+            child = NegacyclicTracker.__new__(NegacyclicTracker)
+            child._geometry = geometry
+            child._sequences = np.empty_like(initial)
+            child._residual = residual.copy()
+            child_deltas = np.empty_like(deltas)
+            child_norms = np.empty_like(norms)
+            for row, column in enumerate(columns):
+                child._sequences[row], child_deltas[row], child_norms[row] = flipped_row(
+                    row, column
+                )
+                # The four flips are in distinct rows, so their residual deltas add.
+                child._residual += deltas[row, column]
+            child._deltas = child_deltas.reshape(4 * n, residual.size)
+            child._squared_norms = child_norms.reshape(4 * n)
+            child._score = _squared_residual_norm(child._residual)
+            yield child
+
+    def _targeted_columns(self) -> list[FlipColumns]:
+        return targeted_columns(self._deltas, self._residual, self._sequences.shape[1])
 
     def tabu(
         self,
@@ -112,7 +169,8 @@ class NegacyclicTracker:
         scale = max(tenure, noise)
         if scale <= _MAX_UNSCALED_TABU_WEIGHT:
             scale = 1.0
-        samples = (noise / scale) * rng.random((steps, *self._sequences.shape))
+        samples = rng.random((steps, self._sequences.size))
+        samples *= noise / scale
         return self._walk(samples, tenure / scale, decay, base_weight=1.0 / scale)
 
     def _walk(
@@ -123,9 +181,9 @@ class NegacyclicTracker:
         *,
         base_weight: float = 1.0,
     ) -> int:
-        sequences, deltas, norms, residual, score, steps = tabu_walk(
+        sequences, deltas_by_lag, norms, residual, score, steps = tabu_walk(
             self._sequences.copy(),
-            self._deltas.copy(),
+            self._deltas.T.copy(order="C"),
             self._squared_norms.copy(),
             self._residual.copy(),
             self._score,
@@ -139,7 +197,7 @@ class NegacyclicTracker:
         )
         if score < self._score:
             self._sequences = sequences
-            self._deltas = deltas
+            self._deltas = deltas_by_lag.T.copy(order="C")
             self._squared_norms = norms
             self._residual = residual
             self._score = score
@@ -147,23 +205,48 @@ class NegacyclicTracker:
 
 
 @cache
+def prepare_greedy_kernel() -> None:
+    """Prepare the Greedy signature without scoring any flips."""
+    scratch = NegacyclicTracker(np.ones((4, 5), dtype=np.int8))
+    scratch.greedy_flip(0)
+
+
+@cache
 def prepare_tabu_kernel() -> None:
     """Prepare the normal Tabu signature without steps, candidate work, or RNG."""
     scratch = NegacyclicTracker(np.ones((4, 5), dtype=np.int8))
-    scratch._walk(np.empty((0, *scratch.sequences.shape), dtype=np.float64), 1.0, 1.0)
+    scratch._walk(np.empty((0, scratch.sequences.size), dtype=np.float64), 1.0, 1.0)
 
 
-def _reduced_residual(sequences: SequenceArray) -> npt.NDArray[np.int32]:
-    n = sequences.shape[1]
-    positions = np.arange(n, dtype=np.intp)[:, None]
-    lags = np.arange(1, (n + 1) // 2, dtype=np.intp)[None, :]
-    unwrapped = positions + lags
-    signs = np.where(unwrapped < n, 1, -1).astype(np.int32)
-    values = sequences.astype(np.int32)
-    residual = np.sum(
-        values[:, :, None] * values[:, unwrapped % n] * signs, axis=(0, 1), dtype=np.int64
-    )
-    return (np.asarray(residual, dtype=np.int64) // 4).astype(np.int32)
+def _flip_row(
+    row: SequenceArray,
+    deltas: npt.NDArray[np.int8],
+    squared_norms: npt.NDArray[np.int32],
+    geometry: _UpdateGeometry,
+    column: int,
+) -> None:
+    affected = geometry.columns[column]
+    lags = geometry.lags
+    old = deltas[affected, lags]
+    deltas[affected, lags] = old + geometry.signs[column] * int(row[column]) * row[affected]
+    squared_norms[affected] += 1 - 2 * (old & 1)
+    deltas[column] *= -1
+    row[column] *= -1
+
+
+def _initial_residual_and_deltas(
+    sequences: SequenceArray, geometry: _UpdateGeometry
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int8]]:
+    n_lags = geometry.lags.size // 2
+    products = sequences[:, geometry.columns[:, :n_lags]] * geometry.signs[:, :n_lags]
+    products *= sequences[:, :, None]
+    residual = (np.sum(products, axis=(0, 1), dtype=np.int64) // 4).astype(np.int32)
+
+    # The backward product at a column is the forward product at its neighbor.
+    deltas = products[:, geometry.columns[:, n_lags:], geometry.lags[:n_lags]]
+    deltas += products
+    deltas //= -2
+    return residual, np.ascontiguousarray(deltas.reshape(sequences.size, n_lags))
 
 
 def _squared_residual_norm(residual: npt.NDArray[np.int32]) -> int:
@@ -171,36 +254,11 @@ def _squared_residual_norm(residual: npt.NDArray[np.int32]) -> int:
     return int(np.dot(wide_residual, wide_residual))
 
 
-def _single_flip_deltas(sequences: SequenceArray) -> npt.NDArray[np.int8]:
-    n = sequences.shape[1]
-    m = (n - 1) // 2
-    columns = np.arange(n, dtype=np.intp)[:, None]
-    lags = np.arange(1, m + 1, dtype=np.intp)[None, :]
-    forward = (columns + lags) % n
-    backward = (columns - lags) % n
-    forward_sign = np.where(columns + lags < n, 1, -1)
-    backward_sign = np.where(backward + lags < n, 1, -1)
-    values = sequences.astype(np.int16)
-    delta = (
-        -2
-        * values[:, :, None]
-        * (forward_sign * values[:, forward] + backward_sign * values[:, backward])
-    )
-    return (delta // 4).reshape(4 * n, m).astype(np.int8)
-
-
 @cache
 def _update_geometry(n: int) -> _UpdateGeometry:
-    centers = np.arange(n)[:, None]
-    columns = np.broadcast_to(np.arange(n), (n, n))
-    distance = np.abs(columns - centers)
-    lag = np.minimum(distance, n - distance)
-    valid = (lag > 0) & (distance != n - distance)
-    width = np.count_nonzero(valid[0])
-    order = np.argsort(~valid, axis=1, kind="stable")[:, :width]
-    signs = np.where(distance < n - distance, 1, -1)
-    return _UpdateGeometry(
-        np.take_along_axis(columns, order, axis=1).astype(np.intp),
-        np.take_along_axis(lag, order, axis=1).astype(np.intp) - 1,
-        np.take_along_axis(signs, order, axis=1).astype(np.int8),
-    )
+    centers = np.arange(n, dtype=np.intp)[:, None]
+    lags = np.arange(1, (n + 1) // 2, dtype=np.intp)
+    columns = np.concatenate((centers + lags, centers - lags), axis=1)
+    signs = np.where((columns < 0) | (columns >= n), np.int8(-1), np.int8(1))
+    columns %= n
+    return _UpdateGeometry(columns, np.tile(lags - 1, 2), signs)

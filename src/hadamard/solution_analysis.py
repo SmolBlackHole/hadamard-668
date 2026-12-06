@@ -17,6 +17,7 @@ from .models import SequenceArray
 from .negacyclic_gs4.construction import paley_ng_sequences, supports_paley_ng
 from .negacyclic_gs4.identity import identify_state, quick_orbit_size
 from .negacyclic_gs4.tracker import NegacyclicTracker
+from .negacyclic_gs4.verification import exact_energy
 from .storage import load_valid_solutions
 
 FEATURE_VERSION = "gs4-solution-features-v1"
@@ -104,7 +105,7 @@ def _solution_features(sequences: SequenceArray, orbit_hash: str) -> SolutionFea
         sum((left + right) ** 2 for left, right in zip(nafs[0], row)) for row in nafs[1:]
     )
     beta = np.prod(sequences, axis=0, dtype=np.int8)
-    dual_energy = NegacyclicTracker(beta * sequences).energy
+    dual_energy = exact_energy(beta * sequences)
     neighbor_scores = tracker.flip_batch(0, sequences.size) // (64 * n)
     q_counts = Counter(map(int, neighbor_scores))
     symbols = np.sum(

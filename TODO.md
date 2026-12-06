@@ -120,8 +120,39 @@ preserve the exact constructions and historical experiment data.
 - [x] Pass 112 tests on Python 3.15. Run two concurrent CLI writers against a
       new database, audit the result, and verify Paley order 120 from the wheel.
 
+## 10. Streamline exact verification and Tabu scoring (complete)
+
+- [x] Pack signed rows once for independent residual checks and the matrix audit.
+- [x] Use flat candidate indices and scale noise in place in the Tabu walk.
+- [x] Compare candidate-major and lag-major delta layouts, including conversion
+      and cache updates over a real Tabu walk.
+- [x] Compare snapshots, energies, evaluation counts, and phase traces with the
+      previous implementation. Pass 120 tests on Python 3.15.
+
+## 11. Reduce repeated tracker and greedy work (complete)
+
+- [x] Derive the initial residual and deltas from shared signed products.
+- [x] Reuse forward and backward neighbor geometry across construction and
+      updates, with one lag index per neighbor offset.
+- [x] Find the first improving score without collecting all matching indices.
+- [x] Compare seeded phase traces, tracker caches, and warm run times with the
+      previous implementation. Pass 122 tests on Python 3.15.
+
+## 12. Fuse greedy search and eliminate mirrored residual checks (complete)
+
+- [x] Compile the first-improvement scan and reuse its cache update in Tabu.
+- [x] Preserve the charged candidate blocks while stopping physical scoring
+      at the first successful flip.
+- [x] Use independent lags for verification and exact energy. Skip infeasible
+      target lags and reuse exact energy for catalog duals.
+- [x] Reuse flipped row caches across targeted starts and verify child
+      ownership against freshly built trackers.
+- [x] Compare seeded phase traces, warm runs, and initial JIT overhead.
+      Pass all 127 tests on Python 3.15.
+
 ## Research backlog
 
-Keep GF(2) parity repair, neighborhood design, and polar scoring separate from
-maintenance work. Use commit `cb3a4a1` for direct comparisons with the
-historical solver.
+Start the navigation experiments by checking the GF(2) Paired-Flip parity
+equations on small, exhaustively enumerable negacyclic GS4 instances. Keep this
+work, neighborhood design, and polar scoring separate from maintenance work.
+Use commit `cb3a4a1` for direct comparisons with the historical solver.

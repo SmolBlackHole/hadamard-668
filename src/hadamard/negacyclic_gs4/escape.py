@@ -17,9 +17,9 @@ FlipColumns = tuple[int, int, int, int]
 def targeted_columns(
     deltas: SequenceArray, residual: npt.NDArray[np.int32], n: int
 ) -> list[FlipColumns]:
-    """Spread a bounded list of distinct four-bit starts over feasible lags."""
+    """Choose four-bit starts from ternary deltas that cancel a nonzero lag."""
     per_lag: list[list[FlipColumns]] = []
-    for lag in np.flatnonzero(residual):
+    for lag in np.flatnonzero(np.abs(residual) == 1):
         target = -int(residual[lag])
         columns: list[list[int]] = []
         for row in range(4):

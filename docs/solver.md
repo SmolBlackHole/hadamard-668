@@ -68,13 +68,16 @@ quenches. `kick=False` disables random and targeted escapes.
 The negacyclic GS4 tracker owns the current sequences, the reduced residual
 `u`, its squared norm `Q`, and the energy `E = 64nQ`. It caches each of the
 `4n` single-flip deltas as `int8` along with its squared norm and update
-geometry. Each accepted flip updates the affected cache entries.
+geometry. Tracker construction uses one table of signed forward products to
+derive both the residual and the deltas. Construction and accepted flips reuse
+the same length-dependent neighbor geometry.
 
 ## Greedy phase
 
-The solver evaluates flips in sequence-major order, in batches of at most 64.
-It accepts the first improving flip in the first successful batch. An
-improvement leads to another scan. A scan without an improvement passes
+GS4 scans flips in sequence-major order. Its compiled Greedy path stops at the
+first negative score change and applies that flip directly. A successful scan
+still charges through the end of the corresponding block of up to 64 candidates.
+An improvement leads to another scan. A scan without an improvement passes
 control to the available escape phases.
 
 ## Tabu walk
@@ -90,7 +93,11 @@ The walk explores an isolated tracker snapshot, including sideways and uphill
 steps. The outer tracker adopts the best visited state if it strictly improves
 on the starting energy. The statistics include every executed Tabu step.
 The tracker scales extreme finite weights together before passing them to
-the kernel. Kernel preparation runs before the search timer when the budget
+the kernel. Penalties and noise use the same flat candidate order as the delta
+columns, so the kernel only decodes the chosen flip. The private Tabu snapshot
+groups its deltas by lag and skips any lag whose residual is zero. On adoption,
+the tracker converts the deltas back to the candidate-major layout used by
+greedy search. Kernel preparation runs before the search timer when the budget
 can fund a full stalled greedy scan and one Tabu step, totaling `8n` scores.
 
 ## Targeted escape
@@ -98,8 +105,10 @@ can fund a full stalled greedy scan and one Tabu step, totaling `8n` scores.
 The solver can try targeted escape once per run after repeatedly reaching the
 same lowest stalled energy. For each violated lag `k`, the tracker considers
 up to five flips per sequence with `d[s,c,k] = -u[k]`. It combines one flip per
-sequence and spreads up to 625 starts across the eligible lags. The solver
-quenches each selected start with a fresh tracker and the remaining budget.
+sequence and spreads up to 625 starts across the eligible lags. Each quench
+gets an independent tracker and its share of the remaining budget. The GS4
+tracker reuses a bounded cache of flipped row blocks across those starts and
+adds the four singleton residual changes, since the flips are in distinct rows.
 
 Quenches inherit the selected search settings and skip recursive targeting.
 A better result can update the global best. An unsolved quench leaves the
@@ -132,7 +141,11 @@ settings offer no escape.
 seed or verifies an exact Paley/Ito construction directly. A zero-energy
 search result passes `verify_candidate()` before acceptance. The verifier
 checks the residual equations, builds the full matrix, and audits row
-orthogonality independently.
+orthogonality independently. Both checks use exact XOR and population counts.
+The residual check shifts each packed sequence and reverses the signs of the
+wrapped entries before counting mismatches. It checks the independent lags,
+since the mirrored residual has opposite sign and the even midpoint is zero.
+The matrix audit packs its NumPy rows directly.
 
 `hadamard.storage` can save each result in SQLite. Verified solutions also enter
 the deduplicated solution catalog. Both CLI launchers support SQLite output.
